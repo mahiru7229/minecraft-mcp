@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,25 @@ MUT = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hi
 def create_mcp_server(service: BuilderService) -> MCPServer:
     mcp = MCPServer("minecraft-datapack-builder")
 
-    # ---- Sandbox & Registry (5 tools) ----
+    # ---- Sandbox & Registry (6 tools) ----
+    @mcp.tool(annotations=RW)
+    async def sandbox_lifecycle(
+        action: str = "status",
+        datapack_paths: list[str] | None = None,
+        seed: int | None = None,
+        level_type: str | None = None,
+        wipe_world: bool = False,
+    ) -> dict[str, Any]:
+        """Start, stop, restart, or inspect the on-demand live Fabric 26.2 sandbox JVM."""
+        return await asyncio.to_thread(
+            service.sandbox_lifecycle,
+            action=action,
+            datapack_paths=datapack_paths,
+            seed=seed,
+            level_type=level_type,
+            wipe_world=wipe_world,
+        )
+
     @mcp.tool(annotations=RO)
     async def sandbox_server_status() -> dict[str, Any]:
         """Return health, MC 26.2 version, pack_format, dimension, and seed."""

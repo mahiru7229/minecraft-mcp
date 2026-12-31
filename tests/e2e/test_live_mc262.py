@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from mcbuilder_engine.blueprint.model import (
 from mcbuilder_engine.environment.analysis import inspect_biomes_at_y, inspect_lighting
 from mcbuilder_engine.materials.catalog import MaterialCatalog
 from mcbuilder_engine.placement.evaluator import compute_semantic_voxel_diff, evaluate_placement_dry_run, render_occlusion_mitigation_suite
+from mcbuilder_engine.sandbox.mock_adapter import save_registry_cache
 from mcbuilder_engine.sandbox.server_manager import SandboxServerManager
 from mcbuilder_engine.terrain.analysis import analyze_terrain_summary
 from mcbuilder_engine.validation.suite import export_verified_datapack, run_validation_suites
@@ -93,7 +95,15 @@ def _build_watchtower_project() -> tuple[BlueprintMBP, JigsawAssembly]:
 @pytest.mark.live_mc
 def test_live_minecraft_26_2_e2e(tmp_path: Path):
     assert BRIDGE_JAR.is_file(), f"Missing built bridge jar: {BRIDGE_JAR}"
-    mgr = SandboxServerManager(runtime_dir=RUNTIME_SANDBOX, bridge_jar=BRIDGE_JAR, port=18766, mc_port=25576, seed=4209)
+    java_bin = os.environ.get("MCBUILDER_JAVA", "java")
+    mgr = SandboxServerManager(
+        runtime_dir=RUNTIME_SANDBOX,
+        bridge_jar=BRIDGE_JAR,
+        port=18766,
+        mc_port=25576,
+        seed=4209,
+        java_bin=java_bin,
+    )
     try:
         # 1. Compile datapack first and install before starting JVM
         mbp, asm = _build_watchtower_project()
@@ -112,11 +122,21 @@ def test_live_minecraft_26_2_e2e(tmp_path: Path):
         assert status["loaded_blocks"] > 800
         print(f"\n[LIVE MC 26.2] health={health} status={status}")
 
-        # 3. Live registry query
+        # 3. Live registry query (full snapshot cached offline)
+        all_blocks = adapter.registry_query("blocks")
+        assert all_blocks["count"] > 1000
         blocks_reg = adapter.registry_query("blocks", query="deepslate_brick")
         assert blocks_reg["count"] >= 3
         biomes_reg = adapter.registry_query("biomes")
         assert biomes_reg["count"] >= 50
+        cache_path = save_registry_cache(
+            RUNTIME_SANDBOX / "registry_cache_26.2.json",
+            blocks=all_blocks["items"],
+            biomes=biomes_reg["items"],
+            mc_version=health["mc_version"],
+            pack_format=health["pack_format"],
+        )
+        assert cache_path.is_file()
         dp_val = adapter.datapack_validate(str(pack_dir))
         assert dp_val["ok"] is True
 

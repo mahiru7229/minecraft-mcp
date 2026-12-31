@@ -33,7 +33,7 @@ from mcbuilder_engine.materials.catalog import MaterialCatalog
 from mcbuilder_engine.placement.evaluator import evaluate_placement_dry_run, placement_test_in_sandbox
 from mcbuilder_engine.reference.pipeline import ReferenceBrief, compose_side_by_side_comparison, generate_draft_mbp_from_brief, match_semantic_materials
 from mcbuilder_engine.repair.loop import run_bounded_auto_repair
-from mcbuilder_engine.sandbox.mock_adapter import DEFAULT_BLOCK_REGISTRY, MockWorldAdapter
+from mcbuilder_engine.sandbox.mock_adapter import DEFAULT_BLOCK_REGISTRY, MockWorldAdapter, save_registry_cache
 from mcbuilder_engine.sandbox.server_manager import SandboxServerManager
 from mcbuilder_engine.spatial.analysis import (
     check_alignment,
@@ -59,6 +59,17 @@ from mcbuilder_engine.visualization.renderer3d import CameraSpec, render_explode
 from mcbuilder_engine.visualization.sections import render_cross_section, render_floor_slice_svg
 
 
+PACKAGE_REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_BRIDGE_FILENAME = "mcbuilder-bridge-0.1.0.jar"
+
+
+def _resolve_default_bridge_jar(sandbox_dir: Path) -> Path:
+    built = PACKAGE_REPO_ROOT / "packages" / "fabric-bridge" / "build" / "libs" / DEFAULT_BRIDGE_FILENAME
+    if built.is_file():
+        return built
+    return sandbox_dir / "mods" / DEFAULT_BRIDGE_FILENAME
+
+
 class BuilderService:
     """Single domain coordinator used by daemon, MCP tools, and CLI."""
 
@@ -67,12 +78,23 @@ class BuilderService:
         workspace_root: Path,
         adapter: WorldAdapter | None = None,
         artifacts_dir: Path | None = None,
+        sandbox_dir: Path | None = None,
+        bridge_jar: Path | None = None,
+        java_bin: str = "java",
+        texture_jar: Path | None = None,
     ) -> None:
         self.workspace_root = workspace_root.resolve()
-        self.artifacts_dir = (artifacts_dir or (self.workspace_root / ".runtime" / "artifacts")).resolve()
+        self.sandbox_dir = (sandbox_dir or (PACKAGE_REPO_ROOT / ".runtime" / "sandbox")).resolve()
+        self.artifacts_dir = (artifacts_dir or (PACKAGE_REPO_ROOT / ".runtime" / "artifacts")).resolve()
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
-        self.allowed_roots = [self.workspace_root, self.artifacts_dir]
-        self.adapter: WorldAdapter = adapter if adapter is not None else MockWorldAdapter()
+        self.bridge_jar = (bridge_jar or _resolve_default_bridge_jar(self.sandbox_dir)).resolve()
+        self.java_bin = java_bin or "java"
+        self.texture_jar = texture_jar.resolve() if texture_jar is not None else None
+        self.registry_cache_path = self.sandbox_dir / "registry_cache_26.2.json"
+        self.allowed_roots = [self.workspace_root, self.artifacts_dir, self.sandbox_dir]
+        self.adapter: WorldAdapter = (
+            adapter if adapter is not None else MockWorldAdapter(registry_cache_path=self.registry_cache_path)
+        )
         self.server_manager: SandboxServerManager | None = None
         self.event_bus = EventBus()
         self.history = HistoryStore()
@@ -83,6 +105,91 @@ class BuilderService:
         self.active_blueprint_id: str | None = None
         self.active_camera: dict[str, Any] = {"view": "iso_se", "yaw_deg": 45.0, "pitch_deg": 35.264}
         self._catalog_cache: MaterialCatalog | None = None
+
+    def _ensure_server_manager(self, seed: int | None = None, level_type: str | None = None) -> SandboxServerManager:
+        if self.server_manager is None:
+            self.server_manager = SandboxServerManager(
+                runtime_dir=self.sandbox_dir,
+                bridge_jar=self.bridge_jar,
+                seed=seed if seed is not None else 4209,
+                level_type=level_type or "minecraft:normal",
+                java_bin=self.java_bin,
+            )
+        return self.server_manager
+
+    def _cache_live_registry(self) -> dict[str, Any]:
+        blocks_resp = self.adapter.registry_query(category="blocks", query="")
+        biomes_resp = self.adapter.registry_query(category="biomes", query="")
+        blocks = blocks_resp.get("items") or []
+        biomes = biomes_resp.get("items") or []
+        if blocks:
+            save_registry_cache(
+                self.registry_cache_path,
+                blocks=blocks,
+                biomes=biomes,
+                mc_version=str(blocks_resp.get("mc_version", "26.2")),
+                pack_format=str(blocks_resp.get("pack_format", "107.1")),
+            )
+        return {"blocks_cached": len(blocks), "biomes_cached": len(biomes), "cache_path": str(self.registry_cache_path)}
+
+    def sandbox_lifecycle(
+        self,
+        action: str = "status",
+        datapack_paths: list[str] | None = None,
+        seed: int | None = None,
+        level_type: str | None = None,
+        wipe_world: bool = False,
+    ) -> dict[str, Any]:
+        """Manage on-demand headless Fabric 26.2 sandbox JVM lifecycle."""
+        act = action.lower().strip()
+        if act == "status":
+            running = bool(self.server_manager and self.server_manager.is_running)
+            return {
+                "action": "status",
+                "running": running,
+                "adapter": "fabric" if running else "mock",
+                "sandbox_dir": str(self.sandbox_dir),
+                "bridge_jar": str(self.bridge_jar),
+                "java_bin": self.java_bin,
+                "registry_cache_exists": self.registry_cache_path.is_file(),
+                "server": self.adapter.server_status(),
+            }
+
+        if act == "stop":
+            if self.server_manager is not None:
+                self.server_manager.stop()
+            self.adapter = MockWorldAdapter(registry_cache_path=self.registry_cache_path)
+            self._catalog_cache = None
+            return {"action": "stop", "running": False, "adapter": "mock"}
+
+        if act in ("start", "restart"):
+            resolved_packs: list[Path] = [self.safe_path(p) for p in (datapack_paths or [])]
+            mgr = self._ensure_server_manager(seed=seed, level_type=level_type)
+            if act == "start" and mgr.is_running and not resolved_packs and seed is None and level_type is None and not wipe_world:
+                return {"action": "start", "running": True, "adapter": "fabric", "already_running": True, "server": mgr.adapter.server_status()}
+            mgr.restart(new_seed=seed, level_type=level_type, wipe_world=wipe_world, datapack_paths=resolved_packs)
+            self.adapter = mgr.adapter
+            self._catalog_cache = None
+            cache_info = self._cache_live_registry()
+            return {
+                "action": act,
+                "running": True,
+                "adapter": "fabric",
+                "port": mgr.port,
+                "datapacks_installed": [str(p) for p in resolved_packs],
+                "registry_cache": cache_info,
+                "server": self.adapter.server_status(),
+            }
+
+        raise ValueError(f"Unsupported sandbox_lifecycle action: {action!r}; expected start|stop|restart|status")
+
+    def shutdown(self) -> None:
+        """Stop any managed Fabric JVM cleanly on process exit."""
+        if self.server_manager is not None:
+            try:
+                self.server_manager.stop()
+            except Exception:
+                pass
 
     @property
     def catalog(self) -> MaterialCatalog:

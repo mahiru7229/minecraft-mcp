@@ -9,13 +9,26 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
+from typing import TextIO
 
 import httpx
 
 from mcbuilder_engine.sandbox.fabric_adapter import FabricWorldAdapter
+
+
+def _pick_free_port(preferred: int) -> int:
+    """Return preferred loopback port if free, otherwise ask the OS for an ephemeral port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", preferred))
+            return preferred
+        except OSError:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
 
 MC_VERSION = "26.2"
 FABRIC_LOADER_VERSION = "0.20.1"
@@ -42,16 +55,19 @@ class SandboxServerManager:
         memory: str = "2G",
         seed: int = 4209,
         level_type: str = "minecraft:normal",
+        java_bin: str = "java",
     ) -> None:
         self.runtime_dir = runtime_dir.resolve()
         self.bridge_jar = bridge_jar.resolve()
-        self.port = port
-        self.mc_port = mc_port
+        self.port = _pick_free_port(port)
+        self.mc_port = _pick_free_port(mc_port)
         self.memory = memory
         self.seed = seed
         self.level_type = level_type
+        self.java_bin = java_bin or "java"
         self.token = secrets.token_hex(24)
         self._proc: subprocess.Popen[str] | None = None
+        self._log_file: TextIO | None = None
         self.adapter = FabricWorldAdapter(host="127.0.0.1", port=self.port, token=self.token)
 
     @property
@@ -74,7 +90,9 @@ class SandboxServerManager:
 
         if not self.bridge_jar.is_file():
             raise FileNotFoundError(f"Built bridge mod jar not found: {self.bridge_jar}")
-        shutil.copy2(self.bridge_jar, mods_dir / self.bridge_jar.name)
+        dest_bridge = mods_dir / self.bridge_jar.name
+        if self.bridge_jar.resolve() != dest_bridge.resolve():
+            shutil.copy2(self.bridge_jar, dest_bridge)
 
         (self.runtime_dir / "eula.txt").write_text("eula=true\n", encoding="utf-8")
         self._write_server_properties()
@@ -120,13 +138,18 @@ class SandboxServerManager:
         env["MCBUILDER_ALLOW_CHUNK_GEN"] = "true"
 
         log_path = self.runtime_dir / "server-stdout.log"
-        log_file = open(log_path, "w", encoding="utf-8")
+        if self._log_file is not None:
+            try:
+                self._log_file.close()
+            except Exception:
+                pass
+        self._log_file = open(log_path, "w", encoding="utf-8")
         self._proc = subprocess.Popen(
-            ["java", f"-Xmx{self.memory}", "-jar", "fabric-server-launch.jar", "nogui"],
+            [self.java_bin, f"-Xmx{self.memory}", "-jar", "fabric-server-launch.jar", "nogui"],
             cwd=str(self.runtime_dir),
             env=env,
             stdin=subprocess.PIPE,
-            stdout=log_file,
+            stdout=self._log_file,
             stderr=subprocess.STDOUT,
             text=True,
         )
@@ -147,20 +170,31 @@ class SandboxServerManager:
         raise TimeoutError(f"Fabric 26.2 bridge did not become healthy within {wait_seconds}s:\n{log_tail}")
 
     def stop(self, timeout: int = 30) -> None:
-        if self._proc is None:
-            return
-        if self._proc.poll() is None:
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                try:
+                    if self._proc.stdin:
+                        self._proc.stdin.write("stop\n")
+                        self._proc.stdin.flush()
+                    self._proc.wait(timeout=timeout)
+                except Exception:
+                    self._proc.kill()
+                    self._proc.wait(timeout=10)
+            self._proc = None
+        if self._log_file is not None:
             try:
-                if self._proc.stdin:
-                    self._proc.stdin.write("stop\n")
-                    self._proc.stdin.flush()
-                self._proc.wait(timeout=timeout)
+                self._log_file.close()
             except Exception:
-                self._proc.kill()
-                self._proc.wait(timeout=10)
-        self._proc = None
+                pass
+            self._log_file = None
 
-    def restart(self, new_seed: int | None = None, level_type: str | None = None, wipe_world: bool = False) -> None:
+    def restart(
+        self,
+        new_seed: int | None = None,
+        level_type: str | None = None,
+        wipe_world: bool = False,
+        datapack_paths: list[Path] | None = None,
+    ) -> None:
         self.stop()
         if new_seed is not None:
             self.seed = new_seed
@@ -170,6 +204,8 @@ class SandboxServerManager:
             wdir = self.runtime_dir / "world"
             if wdir.exists():
                 shutil.rmtree(wdir)
+        for dp in datapack_paths or []:
+            self.install_datapack(dp)
         self._write_server_properties()
         self.start()
 
