@@ -1,0 +1,30 @@
+# Clean-room Python / Node / Java / Minecraft ignores
+.runtime/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+node_modules/
+
+# Gradle & Fabric Bridge
+packages/fabric-bridge/.gradle/
+packages/fabric-bridge/build/
+packages/fabric-bridge/run/
+packages/fabric-bridge/out/
+
+# Never commit Minecraft binaries, worlds, or Mojang assets
+*.mca
+*.mcr
+*.nbt
+!tests/fixtures/*.nbt
+server.jar
+*.zip
+*.tar.gz
+*.png
+*.svg
+*.log
+.env
+.env.*
