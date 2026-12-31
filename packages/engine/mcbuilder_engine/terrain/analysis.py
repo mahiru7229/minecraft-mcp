@@ -12,6 +12,85 @@ from mcbuilder_core.voxel import AIR_ID, UNLOADED_ID, VoxelVolume
 
 UNLOADED_HEIGHT = -9999
 
+_NON_GROUND_SUFFIXES = (
+    "_leaves",
+    "_log",
+    "_wood",
+    "_stem",
+    "_hyphae",
+    "_sapling",
+    "_roots",
+    "_flower",
+    "_tulip",
+    "_orchid",
+    "_daisy",
+    "_mushroom",
+    "_fungus",
+    "_vine",
+    "_vines",
+    "_fern",
+    "_bush",
+    "_grass",
+    "_carpet",
+)
+
+_NON_GROUND_NAMES = {
+    "vine",
+    "bamboo",
+    "azalea",
+    "flowering_azalea",
+    "moss_carpet",
+    "snow",
+    "tall_grass",
+    "short_grass",
+    "fern",
+    "large_fern",
+    "bush",
+    "poppy",
+    "dandelion",
+    "allium",
+    "azure_bluet",
+    "cornflower",
+    "lily_of_the_valley",
+    "pink_petals",
+    "leaf_litter",
+    "wildflowers",
+    "sugar_cane",
+    "cactus",
+    "dead_bush",
+    "seagrass",
+    "tall_seagrass",
+    "kelp",
+    "kelp_plant",
+    "hanging_roots",
+    "glow_lichen",
+    "spore_blossom",
+    "sweet_berry_bush",
+}
+
+
+def _is_non_ground_cover(short_name: str) -> bool:
+    if short_name in _NON_GROUND_NAMES:
+        return True
+    return any(short_name.endswith(sfx) for sfx in _NON_GROUND_SUFFIXES)
+
+
+def smooth_height_matrix(heights: np.ndarray, unloaded_mask: np.ndarray) -> np.ndarray:
+    """Apply a 3x3 Gaussian-weighted filter [[1,2,1],[2,4,2],[1,2,1]]/16 over valid height cells."""
+    filled = heights.copy()
+    valid = heights[~unloaded_mask]
+    fallback = float(np.median(valid)) if valid.size > 0 else 0.0
+    filled[unloaded_mask] = fallback
+
+    p = np.pad(filled, ((1, 1), (1, 1)), mode="edge")
+    smoothed = (
+        p[:-2, :-2] + 2.0 * p[:-2, 1:-1] + p[:-2, 2:]
+        + 2.0 * p[1:-1, :-2] + 4.0 * p[1:-1, 1:-1] + 2.0 * p[1:-1, 2:]
+        + p[2:, :-2] + 2.0 * p[2:, 1:-1] + p[2:, 2:]
+    ) / 16.0
+    smoothed[unloaded_mask] = heights[unloaded_mask]
+    return smoothed
+
 
 def extract_height_matrix(
     height_values: list[int],
@@ -198,6 +277,8 @@ def compute_terrain_profile(volume: VoxelVolume, start_xz: tuple[int, int], end_
                 continue
             if st.id == "minecraft:water":
                 layers.append({"y": wy, "kind": "water"})
+                continue
+            if not saw_solid_from_top and _is_non_ground_cover(st.short_name):
                 continue
             if not saw_solid_from_top:
                 surface_y = wy

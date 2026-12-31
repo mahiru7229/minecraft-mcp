@@ -14,6 +14,7 @@ from mcbuilder_engine.terrain.analysis import (
     extract_height_matrix,
     extract_marching_squares_contours,
     normalize_elevation,
+    smooth_height_matrix,
 )
 
 
@@ -67,7 +68,7 @@ def render_heightmap_png(
             draw.rectangle([(x0, y0), (x1, y1)], fill=(int(r * hs), int(g * hs), int(b * hs)))
 
     draw.rectangle([(pad, pad), (pad + width * cell_px, pad + depth * cell_px)], outline=(71, 85, 105), width=1)
-    draw.text((pad, 10), f"Elevation + Hillshade (Y {h_min:.0f}..{h_max:.0f}) | N(-Z) ↑ E(+X) →", fill=(248, 250, 252))
+    draw.text((pad, 10), f"Elevation + Hillshade (Y {h_min:.0f}..{h_max:.0f}) | N(-Z) ^ E(+X) >", fill=(248, 250, 252))
     draw.text((pad, img_h - 22), f"Origin ({origin_x},{origin_z}) | Hatched = UNLOADED (not air)", fill=(148, 163, 184))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(output_path, format="PNG")
@@ -80,12 +81,14 @@ def render_slope_heatmap_png(
     depth: int,
     output_path: Path,
     cell_px: int = 8,
+    smooth: bool = True,
 ) -> Path:
     heights, unloaded = extract_height_matrix(height_values, width, depth)
-    _, theta_deg = compute_slope(heights, unloaded)
+    work_heights = smooth_height_matrix(heights, unloaded) if smooth else heights
+    _, theta_deg = compute_slope(work_heights, unloaded)
 
     pad = 36
-    img_w = width * cell_px + pad * 2
+    img_w = max(width * cell_px + pad * 2, 460)
     img_h = depth * cell_px + pad * 2 + 28
     img = Image.new("RGB", (img_w, img_h), (15, 23, 42))
     draw = ImageDraw.Draw(img)
@@ -106,7 +109,8 @@ def render_slope_heatmap_png(
                 col = (239, 68, 68)  # Orange-Red: steep/cliff warning
             draw.rectangle([(x0, y0), (x1, y1)], fill=col)
 
-    draw.text((pad, 10), "Slope Heatmap | Green <10° | Yellow 10-25° | Red >25° | N(-Z) ↑ E(+X) →", fill=(248, 250, 252))
+    mode_label = " (3x3 smooth)" if smooth else ""
+    draw.text((pad, 10), f"Slope Heatmap{mode_label} | Green <10 deg | Yellow 10-25 deg | Red >25 deg | N(-Z) ^ E(+X) >", fill=(248, 250, 252))
     draw.text((pad, img_h - 22), "Hatched = UNLOADED chunk", fill=(148, 163, 184))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(output_path, format="PNG")
@@ -132,7 +136,7 @@ def render_contour_svg(
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{sw}" height="{sh}" viewBox="0 0 {sw} {sh}">',
         '<rect width="100%" height="100%" fill="#0F172A"/>',
-        f'<text x="{pad}" y="22" fill="#F8FAFC" font-family="JetBrains Mono, monospace" font-size="12">Contour Map (minor={minor_step}, major={major_step}) | N(-Z) ↑ E(+X) →</text>',
+        f'<text x="{pad}" y="22" fill="#F8FAFC" font-family="JetBrains Mono, monospace" font-size="12">Contour Map (minor={minor_step}, major={major_step}) | N(-Z) ^ E(+X) &gt;</text>',
         f'<rect x="{pad}" y="{pad}" width="{width*cell_px}" height="{depth*cell_px}" fill="#1B2336" stroke="#475569"/>',
     ]
     for grp in contours:

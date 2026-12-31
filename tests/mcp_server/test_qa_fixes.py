@@ -86,3 +86,82 @@ def test_safe_path_resolves_relative_to_workspace_from_other_cwd(tmp_path: Path,
     assert svc.safe_path("datapack-terrain") == dp.resolve()
     with pytest.raises(PathAllowlistError):
         svc.safe_path("../outside")
+
+
+def test_terrain_profile_ignores_tree_canopy_for_cave_voids():
+    from mcbuilder_core.voxel import VoxelVolume
+    from mcbuilder_engine.terrain.analysis import compute_terrain_profile
+
+    vol = VoxelVolume(3, 12, 3, origin=(0, 60, 0))
+    # Fill solid ground y=0..5 (world 60..65) with real underground cave air at ly=2 (world 62)
+    for ly in range(5):
+        vol.fill_local(0, ly, 0, 2, ly, 2, "minecraft:stone")
+    vol.set_local(1, 2, 1, "minecraft:air")
+    vol.fill_local(0, 5, 0, 2, 5, 2, "minecraft:grass_block")
+    # Tree trunk + leaves canopy above air gap (ly=6..8 air under tree, ly=9..10 canopy)
+    vol.set_local(1, 9, 1, "minecraft:oak_log[axis=y]")
+    vol.fill_local(0, 10, 0, 2, 10, 2, "minecraft:cherry_leaves[persistent=true]")
+
+    prof = compute_terrain_profile(vol, (1, 1), (1, 1))
+    col = prof["columns"][0]
+    assert col["surface_y"] == 65
+    assert 62 in col["cave_ys"]
+    assert not any(y in col["cave_ys"] for y in (66, 67, 68))
+
+
+def test_slope_heatmap_smoothing_and_ascii_labels(tmp_path: Path):
+    from PIL import Image
+    from mcbuilder_engine.terrain.maps import render_slope_heatmap_png
+
+    # Gentle stepped ramp rising +1 every 3 blocks (~18.4 deg avg -> yellow 10-25 deg band when smoothed)
+    w, d = 15, 6
+    hm = [64 + (x // 3) for _z in range(d) for x in range(w)]
+    out_p = tmp_path / "slope_smooth.png"
+    render_slope_heatmap_png(hm, w, d, out_p, smooth=True)
+    img = Image.open(out_p).convert("RGB")
+    colors = set(img.get_flattened_data())
+    assert (245, 158, 11) in colors, "Expected smoothed yellow (10-25 deg) slope pixels"
+
+    maps_src = Path("packages/engine/mcbuilder_engine/terrain/maps.py").read_text(encoding="utf-8")
+    for bad_glyph in ("\u2191", "\u2192", "\u00b0"):
+        assert bad_glyph not in maps_src, f"Found non-ASCII glyph {bad_glyph!r} in maps.py"
+
+
+def test_biome_map_legend_and_lighting_sky_vs_block_distinction(tmp_path: Path):
+    from PIL import Image
+    from mcbuilder_core.voxel import VoxelVolume
+    from mcbuilder_engine.environment.analysis import inspect_lighting, render_biome_map_png
+
+    vol = VoxelVolume(6, 4, 4, origin=(0, 64, 0))
+    vol.fill_local(0, 0, 0, 5, 0, 3, "minecraft:stone")
+    # 2 custom biomes
+    for lz in range(4):
+        for lx in range(6):
+            biome = "beyond_biomes:ancient_sakura_vale" if lx < 3 else "beyond_biomes:emerald_sea_cliffs"
+            vol.biomes[(lx, 1, lz)] = biome
+    # 3 distinct lighting tiles on standable y=1:
+    # (1,1,1): indoor dark (bl=0, sl=0) -> red
+    # (2,1,1): outdoor night risk (bl=0, sl=15) -> amber
+    # (4,1,1): block-lit safe (bl=12, sl=0) -> green
+    vol.block_light[(1, 1, 1)] = 0
+    vol.sky_light[(1, 1, 1)] = 0
+    vol.block_light[(2, 1, 1)] = 0
+    vol.sky_light[(2, 1, 1)] = 15
+    vol.block_light[(4, 1, 1)] = 12
+    vol.sky_light[(4, 1, 1)] = 0
+
+    biome_p = tmp_path / "biome.png"
+    render_biome_map_png(vol, 1, biome_p, cell_px=10)
+    b_img = Image.open(biome_p)
+    assert b_img.width >= 6 * 10 + 72 + 180, f"Expected legend sidebar width, got {b_img.width}"
+
+    light_p = tmp_path / "light.png"
+    res = inspect_lighting(vol, heatmap_path=light_p)
+    assert res["indoor_dark_count"] == 1
+    assert res["outdoor_night_risk_count"] == 1
+    assert res["dark_spawn_risk_count"] == 2
+    l_img = Image.open(light_p).convert("RGB")
+    colors = set(l_img.get_flattened_data())
+    assert (239, 68, 68) in colors, "Expected red indoor/cave dark pixels"
+    assert (245, 158, 11) in colors, "Expected amber outdoor night-risk pixels"
+    assert (34, 197, 94) in colors, "Expected green block-lit safe pixels"
