@@ -41,11 +41,11 @@ uv run mcbuilder daemon --host 127.0.0.1 --port 8765
 
 # Thin stdio MCP server targeting an external datapack workspace without polluting it with .runtime/
 uv run mcbuilder mcp `
-  --workspace D:\WORKBASE\minecraft-datapacks `
-  --artifacts-dir D:\WORKBASE\minecraft-mcp\.runtime\artifacts `
-  --sandbox-dir D:\WORKBASE\minecraft-mcp\.runtime\sandbox `
-  --java D:\mcw-launcher-windows-x64\runtimes\java-25\bin\java.exe `
-  --texture-jar D:\mcw-launcher-windows-x64\cache\versions\26.2\26.2.jar
+  --workspace <path-to-datapacks-workspace> `
+  --artifacts-dir <path-to-artifacts-dir> `
+  --sandbox-dir <path-to-sandbox-dir> `
+  --java <path-to-java-25-executable> `
+  --texture-jar <path-to-minecraft-26.2-client.jar>
 
 # Optional decoupled Local Web CAD Studio
 npm --prefix packages\workspace-ui install

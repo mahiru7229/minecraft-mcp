@@ -13,7 +13,7 @@ last_updated: 2026-12-31
 
 ## 1. Intent and the Why
 
-This project builds a clean-room, AI-native **Minecraft 26.2+ Datapack Builder MCP** platform from scratch in `d:\WORKBASE\minecraft-mcp`.
+This project builds a clean-room, AI-native **Minecraft 26.2+ Datapack Builder MCP** platform from scratch in the repository root.
 
 Instead of generating blind JSON/NBT files or sending raw placement commands, an AI agent must genuinely understand what it creates: inspect structures from multiple angles and interior cross-sections, analyze real terrain and 3D biomes, design through a structured single-source-of-truth blueprint (`MBP`), build and test in an isolated self-managed server sandbox, verify actual world state via read-back, and recover safely from mistakes.
 
