@@ -84,9 +84,19 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         return await service.run_tracked("sandbox_ensure_chunks", lambda: service.adapter.sandbox_ensure_chunks(box, dimension))
 
     @mcp.tool(annotations=RO)
-    async def worldgen_locate(kind: str, target_id: str) -> dict[str, Any]:
-        """Locate a biome or structure in the Sandbox world."""
-        return await service.run_tracked("worldgen_locate", lambda: service.adapter.locate(kind, target_id))
+    async def worldgen_locate(
+        kind: str,
+        target_id: str,
+        x: int | None = None,
+        y: int | None = None,
+        z: int | None = None,
+    ) -> dict[str, Any]:
+        """Locate a biome or structure in the Sandbox world (optionally from origin x, y, z)."""
+        def _run() -> dict[str, Any]:
+            if x is not None and z is not None:
+                return service.adapter.locate(kind, target_id, x=x, y=64 if y is None else y, z=z)
+            return service.adapter.locate(kind, target_id)
+        return await service.run_tracked("worldgen_locate", _run)
 
     @mcp.tool(annotations=MUT)
     async def worldgen_place(structure_id: str, x: int, y: int, z: int, rotation: str = "NONE", mirror: str = "NONE") -> dict[str, Any]:

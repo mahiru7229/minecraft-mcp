@@ -395,4 +395,14 @@ class MockWorldAdapter:
         return self.place_structure(pieces[0], x, y, z, dimension=dimension)
 
     def locate(self, kind: str, target_id: str, x: int = 0, y: int = 64, z: int = 0) -> dict[str, Any]:
-        return {"ok": True, "kind": kind, "target_id": target_id, "output": f"Located {target_id} at [{x}, {y}, {z}]"}
+        return {
+            "ok": True,
+            "kind": kind,
+            "target_id": target_id,
+            "coordinates": [x, y, z],
+            "x": x,
+            "y": y,
+            "z": z,
+            "distance_blocks": 0,
+            "output": f"Located {target_id} at [{x}, {y}, {z}]",
+        }

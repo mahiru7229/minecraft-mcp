@@ -175,8 +175,20 @@ class FabricWorldAdapter:
             {"pool_id": pool_id, "target": target, "max_depth": max_depth, "x": x, "y": y, "z": z, "dimension": dimension},
         )
 
-    def locate(self, kind: str, target_id: str, x: int = 0, y: int = 64, z: int = 0) -> dict[str, Any]:
-        return self._call("world_locate", {"kind": kind, "target_id": target_id})
+    def locate(
+        self,
+        kind: str,
+        target_id: str,
+        x: int | None = None,
+        y: int | None = None,
+        z: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"kind": kind, "target_id": target_id}
+        if x is not None and z is not None:
+            params["x"] = x
+            params["y"] = 64 if y is None else y
+            params["z"] = z
+        return self._call("world_locate", params)
 
     def run_command(self, command: str) -> dict[str, Any]:
         return self._call("run_command", {"command": command})

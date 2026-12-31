@@ -165,3 +165,22 @@ def test_biome_map_legend_and_lighting_sky_vs_block_distinction(tmp_path: Path):
     assert (239, 68, 68) in colors, "Expected red indoor/cave dark pixels"
     assert (245, 158, 11) in colors, "Expected amber outdoor night-risk pixels"
     assert (34, 197, 94) in colors, "Expected green block-lit safe pixels"
+
+
+async def test_locate_returns_coordinates_and_optional_origin(tmp_path: Path):
+    svc = BuilderService(workspace_root=tmp_path / "ws", artifacts_dir=tmp_path / "art", sandbox_dir=tmp_path / "sb")
+    direct = svc.adapter.locate("biome", "minecraft:plains", x=10, y=70, z=-20)
+    assert direct["coordinates"] == [10, 70, -20]
+    assert direct["x"] == 10
+    assert direct["y"] == 70
+    assert direct["z"] == -20
+    assert direct["distance_blocks"] == 0
+
+    mcp = create_mcp_server(svc)
+    raw = await mcp.call_tool(
+        "worldgen_locate",
+        {"kind": "biome", "target_id": "minecraft:plains", "x": 12, "y": 64, "z": -8},
+    )
+    data = _extract_tool_json(raw)
+    assert data["coordinates"] == [12, 64, -8]
+    assert data["distance_blocks"] == 0

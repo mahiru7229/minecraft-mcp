@@ -2,15 +2,18 @@ package dev.mcbuilder.bridge;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.SharedConstants;
+import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -31,6 +34,7 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -43,12 +47,15 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public final class BridgeHandlers {
     private static final int MAX_READ_VOLUME = 128 * 128 * 128;
     private static final int MAX_PLACE_BLOCKS = 100_000;
     private static final int MAX_CHUNK_GEN_COUNT = 256;
+    private static final Pattern LOCATE_COORDS_PATTERN = Pattern.compile("\\[\\s*(-?\\d+)\\s*,\\s*(-?\\d+|~)\\s*,\\s*(-?\\d+)\\s*\\]");
 
     private final MinecraftServer server;
     private final boolean allowChunkGen;
@@ -451,7 +458,38 @@ public final class BridgeHandlers {
         String kind = getString(params, "kind", "biome");
         String targetId = getString(params, "target_id", "");
         String cmd = String.format(Locale.ROOT, "locate %s %s", kind, targetId);
-        return execCommand(cmd);
+        Vec3 originPos = null;
+        if (params.has("x") && !params.get("x").isJsonNull() && params.has("z") && !params.get("z").isJsonNull()) {
+            int ox = params.get("x").getAsInt();
+            int oy = getInt(params, "y", 64);
+            int oz = params.get("z").getAsInt();
+            originPos = new Vec3(ox, oy, oz);
+        }
+        JsonObject out = execCommand(cmd, originPos);
+        String output = getString(out, "output", "");
+        Matcher m = LOCATE_COORDS_PATTERN.matcher(output);
+        if (m.find()) {
+            int lx = Integer.parseInt(m.group(1));
+            String yRaw = m.group(2);
+            int lz = Integer.parseInt(m.group(3));
+            JsonArray coords = new JsonArray();
+            coords.add(lx);
+            if ("~".equals(yRaw)) {
+                coords.add(JsonNull.INSTANCE);
+            } else {
+                int ly = Integer.parseInt(yRaw);
+                coords.add(ly);
+                out.addProperty("y", ly);
+            }
+            coords.add(lz);
+            out.add("coordinates", coords);
+            out.addProperty("x", lx);
+            out.addProperty("z", lz);
+        }
+        if (out.has("ok") && out.get("ok").getAsBoolean()) {
+            out.addProperty("distance_blocks", getInt(out, "result_code", 0));
+        }
+        return out;
     }
 
     private JsonObject handleRunCommand(JsonObject params) {
@@ -463,13 +501,14 @@ public final class BridgeHandlers {
     }
 
     private JsonObject execCommand(String command) {
+        return execCommand(command, null);
+    }
+
+    private JsonObject execCommand(String command, Vec3 originPos) {
         StringBuilder feedback = new StringBuilder();
         boolean[] ok = new boolean[] { false };
-        CommandSourceStack source = server.createCommandSourceStack()
-                .withCallback((successful, result) -> ok[0] = successful);
-        // Execute via dispatcher to capture authoritative return value
         int code = server.getCommands().getDispatcher().getRoot() != null
-                ? execWithOutput(command, feedback, ok)
+                ? execWithOutput(command, feedback, ok, originPos)
                 : 0;
         JsonObject out = new JsonObject();
         out.addProperty("command", command);
@@ -479,21 +518,52 @@ public final class BridgeHandlers {
         return out;
     }
 
-    private int execWithOutput(String command, StringBuilder feedback, boolean[] ok) {
+    private int execWithOutput(String command, StringBuilder feedback, boolean[] ok, Vec3 originPos) {
         final int[] code = new int[] { 0 };
+        CommandSource capture = new CommandSource() {
+            @Override
+            public void sendSystemMessage(Component component) {
+                if (!feedback.isEmpty()) {
+                    feedback.append('\n');
+                }
+                feedback.append(component.getString());
+            }
+
+            @Override
+            public boolean acceptsSuccess() {
+                return true;
+            }
+
+            @Override
+            public boolean acceptsFailure() {
+                return true;
+            }
+
+            @Override
+            public boolean shouldInformAdmins() {
+                return false;
+            }
+        };
         CommandSourceStack stack = server.createCommandSourceStack()
+                .withSource(capture)
                 .withCallback((successful, result) -> {
                     ok[0] = successful;
                     code[0] = result;
-                })
-                .withSuppressedOutput();
+                });
+        if (originPos != null) {
+            stack = stack.withPosition(originPos);
+        }
         try {
             server.getCommands().performPrefixedCommand(stack, "/" + command);
             if (ok[0] && code[0] == 0) code[0] = 1;
-            feedback.append(ok[0] ? "executed" : "command_failed");
+            if (feedback.isEmpty()) {
+                feedback.append(ok[0] ? "executed" : "command_failed");
+            }
         } catch (Exception ex) {
             ok[0] = false;
-            feedback.append(ex.getMessage());
+            if (feedback.isEmpty()) {
+                feedback.append(ex.getMessage());
+            }
         }
         return code[0];
     }

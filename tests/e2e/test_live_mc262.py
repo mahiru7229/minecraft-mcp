@@ -140,6 +140,12 @@ def test_live_minecraft_26_2_e2e(tmp_path: Path):
         dp_val = adapter.datapack_validate(str(pack_dir))
         assert dp_val["ok"] is True
 
+        loc = adapter.locate("biome", "minecraft:plains")
+        print(f"[LIVE MC 26.2] locate={loc}")
+        assert loc["ok"] is True
+        assert loc["output"] != "executed"
+        assert isinstance(loc.get("coordinates"), list) and len(loc["coordinates"]) == 3
+
         # 4. Read unloaded chunks BEFORE ensuring -> MUST report unloaded, NOT air
         probe_box = BoundingBox(x1=512, y1=60, z1=512, x2=520, y2=70, z2=520)
         vol_u, meta_u = adapter.read_region(probe_box, include_light=False, include_biomes=False, include_entities=False, heightmaps=True)
