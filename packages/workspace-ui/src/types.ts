@@ -48,6 +48,7 @@ export interface WorkspaceState {
   blueprints: string[];
   snapshots: Array<{ snapshot_id: string; revision_id: string; label: string }>;
   recent_events: OperationEvent[];
+  diagnostics?: DiagnosticItem[];
 }
 
 export interface MeshPayload {

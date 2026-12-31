@@ -427,7 +427,9 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         """Run unified 5-suite automated verification and Builder Intelligence heuristics."""
         def _run() -> dict[str, Any]:
             mbp = service.blueprints[blueprint_id]
-            return run_validation_suites(mbp, service.catalog, revision_id=f"val-{blueprint_id}", target_biome=target_biome)
+            res = run_validation_suites(mbp, service.catalog, revision_id=f"val-{blueprint_id}", target_biome=target_biome)
+            service.latest_diagnostics = res.get("diagnostics", [])
+            return res
         return await service.run_tracked("test_run", _run)
 
     @mcp.tool(annotations=RO)

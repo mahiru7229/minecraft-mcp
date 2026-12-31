@@ -38,7 +38,40 @@ const MESH_REFRESH_TOOLS = new Set([
   'snapshot_manage',
   'repair_auto_bounded',
   'reference_draft_from_brief',
+  'test_run',
 ]);
+
+type ArtifactEntry = { url: string; label: string; tool: string };
+
+function artifactMatchesTab(tab: Exclude<TabKey, '3d'>, entry: ArtifactEntry): boolean {
+  const lbl = entry.label.toLowerCase();
+  const url = entry.url.toLowerCase();
+  if (tab === 'jigsaw') {
+    return lbl.includes('jigsaw') || url.includes('jigsaw');
+  }
+  if (tab === 'placement') {
+    return entry.tool === 'placement_test_in_sandbox' || url.includes('placement_');
+  }
+  if (tab === 'sections') {
+    return entry.tool === 'inspect_cross_section' || lbl.includes('section') || lbl.includes('slice') || url.includes('_sec_');
+  }
+  if (tab === 'terrain') {
+    return (
+      entry.tool === 'terrain_analyze' ||
+      entry.tool === 'biome_inspect_and_test' ||
+      entry.tool === 'lighting_inspect' ||
+      url.includes('terrain_') ||
+      url.includes('biome_map') ||
+      url.includes('light_heatmap')
+    );
+  }
+  // floor tab: drawings/elevations/exploded views excluding jigsaw & section cuts
+  return (
+    (url.includes('drawings_') || lbl.includes('floor') || lbl.includes('elevation') || lbl.includes('exploded')) &&
+    !lbl.includes('jigsaw') &&
+    !lbl.includes('section')
+  );
+}
 
 export default function App() {
   const [state, setState] = useState<WorkspaceState | null>(null);
@@ -48,7 +81,7 @@ export default function App() {
   const [ghostPct, setGhostPct] = useState<number>(20);
   const [foliageStrip, setFoliageStrip] = useState<boolean>(true);
   const [followAi, setFollowAi] = useState<boolean>(true);
-  const [selectedArtifact, setSelectedArtifact] = useState<string | null>(null);
+  const [selectedByTab, setSelectedByTab] = useState<Partial<Record<TabKey, string>>>({});
   const [selectedCoord, setSelectedCoord] = useState<[number, number, number] | null>(null);
   const [mesh, setMesh] = useState<MeshPayload | null>(null);
   const [zoom2d, setZoom2d] = useState<number>(1);
@@ -61,7 +94,7 @@ export default function App() {
   const userToggledFollowRef = useRef<boolean>(false);
   const refreshTimerRef = useRef<number | null>(null);
 
-  const sampleDiagnostics: DiagnosticItem[] = [];
+  const diagnostics: DiagnosticItem[] = state?.diagnostics ?? [];
 
   const rememberEventId = (id: string) => {
     const seen = seenEventIdsRef.current;
@@ -153,8 +186,19 @@ export default function App() {
         rememberEventId(evt.event_id);
         setEvents((prev) => [...prev.slice(-199), evt]);
         if (followAiRef.current && evt.artifacts?.length) {
-          const first = evt.artifacts[0];
-          if (first.url) setSelectedArtifact(first.url);
+          const nextByTab: Partial<Record<TabKey, string>> = {};
+          for (const a of evt.artifacts) {
+            if (!a.url) continue;
+            const entry: ArtifactEntry = { url: a.url, label: a.label, tool: evt.tool };
+            for (const tk of ['floor', 'terrain', 'sections', 'jigsaw', 'placement'] as const) {
+              if (!nextByTab[tk] && artifactMatchesTab(tk, entry)) {
+                nextByTab[tk] = a.url;
+              }
+            }
+          }
+          if (Object.keys(nextByTab).length > 0) {
+            setSelectedByTab((prev) => ({ ...prev, ...nextByTab }));
+          }
         }
         if (evt.status === 'ok' && MESH_REFRESH_TOOLS.has(evt.tool)) {
           if (refreshTimerRef.current !== null) {
@@ -219,7 +263,23 @@ export default function App() {
     return <span className="text-accent flex items-center gap-1"><Activity className="w-3 h-3" />{status.toUpperCase()}</span>;
   };
 
-  const lastArtifactUrl = selectedArtifact || [...events].reverse().flatMap((e) => e.artifacts || []).find((a) => a.url)?.url;
+  const allArtifacts: ArtifactEntry[] = [];
+  const seenUrls = new Set<string>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const evt = events[i];
+    for (const a of evt.artifacts || []) {
+      if (!a.url || seenUrls.has(a.url)) continue;
+      seenUrls.add(a.url);
+      allArtifacts.push({ url: a.url, label: a.label, tool: evt.tool });
+    }
+  }
+  const tabArtifacts = activeTab === '3d' ? [] : allArtifacts.filter((entry) => artifactMatchesTab(activeTab, entry));
+  const activeArtifactUrl =
+    activeTab === '3d'
+      ? undefined
+      : (selectedByTab[activeTab] && tabArtifacts.some((a) => a.url === selectedByTab[activeTab])
+          ? selectedByTab[activeTab]
+          : tabArtifacts[0]?.url);
 
   return (
     <div className="h-screen w-screen flex flex-col bg-canvas text-fg text-xs select-none">
@@ -368,24 +428,43 @@ export default function App() {
               />
             ) : (
               <div className="w-full h-full rounded border border-border bg-card flex flex-col overflow-hidden">
-                <div className="px-2 py-1 border-b border-border flex items-center justify-between font-mono text-[11px] text-muted">
-                  <span>2D Artifact Viewer ({activeTab.toUpperCase()})</span>
+                <div className="px-2 py-1 border-b border-border flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span>2D Artifact Viewer ({activeTab.toUpperCase()})</span>
+                    {tabArtifacts.slice(0, 8).map((a) => (
+                      <button
+                        key={a.url}
+                        onClick={() => setSelectedByTab((prev) => ({ ...prev, [activeTab]: a.url }))}
+                        className={`focus-ring cursor-pointer px-1.5 py-0.5 rounded border text-[10px] ${
+                          activeArtifactUrl === a.url
+                            ? 'border-accent text-accent bg-accent/15'
+                            : 'border-border text-muted bg-surface hover:text-fg'
+                        }`}
+                      >
+                        {a.label}
+                      </button>
+                    ))}
+                  </div>
                   <div className="flex items-center gap-2">
                     <button onClick={() => setZoom2d((z) => Math.max(0.5, z - 0.25))} className="focus-ring cursor-pointer px-1.5 rounded bg-surface border border-border">-</button>
                     <span>{Math.round(zoom2d * 100)}%</span>
                     <button onClick={() => setZoom2d((z) => Math.min(3, z + 0.25))} className="focus-ring cursor-pointer px-1.5 rounded bg-surface border border-border">+</button>
                   </div>
                 </div>
-                <div className="flex-1 overflow-auto flex items-center justify-center p-4">
-                  {lastArtifactUrl ? (
+                <div className="flex-1 overflow-auto flex items-center justify-center p-2">
+                  {activeArtifactUrl ? (
                     <img
-                      src={lastArtifactUrl}
-                      alt="Generated Minecraft Builder artifact"
-                      style={{ transform: `scale(${zoom2d})`, transformOrigin: 'center' }}
-                      className="max-w-full rounded border border-border"
+                      src={activeArtifactUrl}
+                      alt={`Generated ${activeTab} artifact`}
+                      style={zoom2d === 1 ? undefined : { transform: `scale(${zoom2d})`, transformOrigin: 'center' }}
+                      className={
+                        zoom2d === 1
+                          ? 'max-w-full max-h-full object-contain rounded border border-border'
+                          : 'max-w-full rounded border border-border'
+                      }
                     />
                   ) : (
-                    <div className="text-muted font-mono">Waiting for rendered PNG/SVG artifact from CLI or MCP tool...</div>
+                    <div className="text-muted font-mono">No {activeTab.toUpperCase()} artifacts yet. Run the corresponding MCP tool...</div>
                   )}
                 </div>
               </div>
@@ -405,13 +484,13 @@ export default function App() {
           </div>
 
           <div>
-            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted mb-1.5">Validation Diagnostics</h2>
-            {sampleDiagnostics.length === 0 ? (
+            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted mb-1.5">Validation Diagnostics ({diagnostics.length})</h2>
+            {diagnostics.length === 0 ? (
               <div className="p-2 rounded bg-card border border-border text-muted font-mono text-[11px]">
                 No diagnostics loaded. Run <span className="text-accent">test_run</span> to populate.
               </div>
             ) : (
-              sampleDiagnostics.map((d, i) => (
+              diagnostics.map((d, i) => (
                 <button
                   key={i}
                   onClick={() => d.coordinates && setSelectedCoord(d.coordinates)}

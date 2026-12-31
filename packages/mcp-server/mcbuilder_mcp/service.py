@@ -108,6 +108,7 @@ class BuilderService:
         self.components = build_kernel_registry()
         self.active_blueprint_id: str | None = None
         self.active_camera: dict[str, Any] = {"view": "iso_se", "yaw_deg": 45.0, "pitch_deg": 35.264}
+        self.latest_diagnostics: list[dict[str, Any]] = []
         self._catalog_cache: MaterialCatalog | None = None
         self._texture_palette_cache: dict[str, tuple[int, int, int]] | None = None
 
@@ -307,6 +308,7 @@ class BuilderService:
             "snapshots": self.history.list_snapshots(),
             "recent_events": [e.model_dump() for e in self.event_bus.history(50)],
             "active_camera": self.active_camera,
+            "diagnostics": self.latest_diagnostics,
         }
 
     # --- Convenience operations invoked by MCP tools ---

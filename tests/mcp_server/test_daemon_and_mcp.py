@@ -62,3 +62,29 @@ def test_daemon_mcp_streamable_http_lifespan_and_nested_artifacts(tmp_path: Path
         )
         assert r_mcp.status_code == 200, f"Expected 200 from /mcp-server/mcp, got {r_mcp.status_code}: {r_mcp.text}"
         assert "minecraft-datapack-builder" in r_mcp.text
+
+
+async def test_state_exposes_latest_diagnostics_after_test_run(tmp_path: Path):
+    from mcbuilder_engine.blueprint.model import BlueprintMBP, BoundsSpec, PrimitiveSpec
+
+    svc = BuilderService(tmp_path)
+    mbp = BlueprintMBP(
+        id="diag_bp",
+        name="Diagnostics BP",
+        bounds=BoundsSpec(width=3, height=4, depth=3),
+        primitives=[
+            PrimitiveSpec(op="fill", x1=0, y1=0, z1=0, x2=2, y2=0, z2=2, block="minecraft:stone_bricks"),
+            PrimitiveSpec(op="set", x1=1, y1=2, z1=1, block="minecraft:sand"),  # floating -> diagnostic
+        ],
+    )
+    svc.register_blueprint(mbp)
+    mcp = create_mcp_server(svc)
+    await mcp.call_tool("test_run", {"blueprint_id": "diag_bp"})
+
+    state = svc.snapshot_state()
+    assert len(state["diagnostics"]) >= 1
+    app = create_daemon_app(svc)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        r = client.get("/api/state")
+        assert r.status_code == 200
+        assert len(r.json()["diagnostics"]) >= 1
