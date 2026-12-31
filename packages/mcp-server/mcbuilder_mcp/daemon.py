@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,16 @@ from mcbuilder_mcp.service import BuilderService
 
 
 def create_daemon_app(service: BuilderService) -> FastAPI:
-    app = FastAPI(title="MC 26.2 Datapack Builder Daemon", version="0.1.0")
+    # Build MCP Streamable HTTP app first so its session_manager runs in FastAPI lifespan
+    mcp = create_mcp_server(service)
+    mcp_http_app = mcp.streamable_http_app()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        async with mcp.session_manager.run():
+            yield
+
+    app = FastAPI(title="MC 26.2 Datapack Builder Daemon", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
@@ -61,10 +71,10 @@ def create_daemon_app(service: BuilderService) -> FastAPI:
         except KeyError as ex:
             raise HTTPException(status_code=404, detail=str(ex))
 
-    @app.get("/api/artifacts/{filename}")
-    async def api_artifact(filename: str) -> FileResponse:
+    @app.get("/api/artifacts/{filepath:path}")
+    async def api_artifact(filepath: str) -> FileResponse:
         try:
-            target = resolve_allowed_path(service.artifacts_dir / filename, [service.artifacts_dir])
+            target = resolve_allowed_path(service.artifacts_dir / filepath, [service.artifacts_dir])
         except PathAllowlistError:
             raise HTTPException(status_code=403, detail="Forbidden artifact path")
         if not target.is_file():
@@ -88,6 +98,5 @@ def create_daemon_app(service: BuilderService) -> FastAPI:
             service.event_bus.unsubscribe(q)
 
     # Mount MCP Streamable HTTP endpoint for remote-free loopback clients
-    mcp = create_mcp_server(service)
-    app.mount("/mcp-server", mcp.streamable_http_app())
+    app.mount("/mcp-server", mcp_http_app)
     return app

@@ -29,3 +29,36 @@ async def test_mcp_tool_count_and_annotations(tmp_path: Path):
     assert 25 <= len(tools) <= 40, f"Expected consolidated ~30-35 tools, got {len(tools)}"
     read_only = [t for t in tools if t.annotations and t.annotations.read_only_hint]
     assert len(read_only) >= 10
+
+
+def test_daemon_mcp_streamable_http_lifespan_and_nested_artifacts(tmp_path: Path):
+    svc = BuilderService(tmp_path)
+    nested_dir = svc.artifacts_dir / "placement_bp"
+    nested_dir.mkdir(parents=True, exist_ok=True)
+    (nested_dir / "nested.png").write_bytes(b"pngbytes")
+
+    app = create_daemon_app(svc)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        r_ok = client.get("/api/artifacts/placement_bp/nested.png")
+        assert r_ok.status_code == 200
+        assert r_ok.content == b"pngbytes"
+
+        r_trav = client.get("/api/artifacts/placement_bp/..%2F..%2Fsecret.txt")
+        assert r_trav.status_code in (403, 404)
+
+        r_mcp = client.post(
+            "/mcp-server/mcp",
+            headers={"Accept": "application/json, text/event-stream"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0.1"},
+                },
+            },
+        )
+        assert r_mcp.status_code == 200, f"Expected 200 from /mcp-server/mcp, got {r_mcp.status_code}: {r_mcp.text}"
+        assert "minecraft-datapack-builder" in r_mcp.text
