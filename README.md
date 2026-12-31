@@ -39,14 +39,23 @@ uv run pytest tests/e2e/test_live_mc262.py -m live_mc -s -v
 # Persistent loopback daemon (http://127.0.0.1:8765 + ws://127.0.0.1:8765/ws/events)
 uv run mcbuilder daemon --host 127.0.0.1 --port 8765
 
-# Thin stdio MCP server
-uv run mcbuilder mcp --workspace .
+# Thin stdio MCP server targeting an external datapack workspace without polluting it with .runtime/
+uv run mcbuilder mcp `
+  --workspace D:\WORKBASE\minecraft-datapacks `
+  --artifacts-dir D:\WORKBASE\minecraft-mcp\.runtime\artifacts `
+  --sandbox-dir D:\WORKBASE\minecraft-mcp\.runtime\sandbox `
+  --java D:\mcw-launcher-windows-x64\runtimes\java-25\bin\java.exe `
+  --texture-jar D:\mcw-launcher-windows-x64\cache\versions\26.2\26.2.jar
 
 # Optional decoupled Local Web CAD Studio
 npm --prefix packages\workspace-ui install
 npm --prefix packages\workspace-ui run build
 npm --prefix packages\workspace-ui run dev
 ```
+
+Runtime flags also accept environment variables: `MCBUILDER_JAVA`, `MCBUILDER_SANDBOX_DIR`, `MCBUILDER_BRIDGE_JAR`, `MCBUILDER_ARTIFACTS_DIR`, and `MCBUILDER_TEXTURE_JAR`.
+In `mcp` mode, startup uses `MockWorldAdapter` immediately (loading `<sandbox_dir>/registry_cache_26.2.json` when available) and the `sandbox_lifecycle` tool starts/restarts/stops the live Fabric `26.2` JVM on demand with automatic `atexit` cleanup.
+`render_view_set` accepts optional `max_y` / `min_y` parameters for cutaway roof/interior inspection.
 
 ## Documentation Index
 
