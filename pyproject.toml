@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minecraft-datapack-builder"
+version = "0.1.0"
+description = "Clean-room AI-native Minecraft 26.2+ Datapack Builder MCP Platform"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "pillow>=10.4",
+    "pydantic>=2.9",
+    "pyyaml>=6.0.2",
+    "nbtlib>=2.0.4",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "websockets>=13.0",
+    "httpx>=0.27",
+    "mcp>=1.6",
+    "jsonschema>=4.23",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+]
+
+[project.scripts]
+mcbuilder = "mcbuilder_mcp.cli:main"
+
+[tool.setuptools]
+packages = [
+    "mcbuilder_core",
+    "mcbuilder_engine",
+    "mcbuilder_engine.sandbox",
+    "mcbuilder_engine.visualization",
+    "mcbuilder_engine.spatial",
+    "mcbuilder_engine.terrain",
+    "mcbuilder_engine.environment",
+    "mcbuilder_engine.materials",
+    "mcbuilder_engine.blueprint",
+    "mcbuilder_engine.placement",
+    "mcbuilder_engine.building",
+    "mcbuilder_engine.components",
+    "mcbuilder_engine.history",
+    "mcbuilder_engine.validation",
+    "mcbuilder_engine.reference",
+    "mcbuilder_engine.dependency",
+    "mcbuilder_engine.repair",
+    "mcbuilder_mcp",
+]
+
+[tool.setuptools.package-dir]
+mcbuilder_core = "packages/core/mcbuilder_core"
+mcbuilder_engine = "packages/engine/mcbuilder_engine"
+mcbuilder_mcp = "packages/mcp-server/mcbuilder_mcp"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = [
+    "packages/core",
+    "packages/engine",
+    "packages/mcp-server",
+]
+markers = [
+    "live_mc: marks tests requiring the live headless Minecraft 26.2 Fabric server",
+]

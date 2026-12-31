@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcbuilder.local/schemas/operation-event-v1.schema.json",
+  "title": "Operation Event v1",
+  "type": "object",
+  "required": ["event_id", "operation_id", "tool", "status", "timestamp"],
+  "properties": {
+    "event_id": { "type": "string" },
+    "operation_id": { "type": "string" },
+    "tool": { "type": "string" },
+    "status": { "enum": ["queued", "running", "paused", "ok", "error", "cancelled"] },
+    "verification_state": {
+      "enum": ["accepted", "executed", "world_updated", "validated", "approved"]
+    },
+    "timestamp": { "type": "string" },
+    "duration_ms": { "type": "number" },
+    "revision_id": { "type": ["string", "null"] },
+    "summary": { "type": "string" },
+    "diff": { "type": "object" },
+    "artifacts": { "type": "array", "items": { "type": "object" } },
+    "camera": { "type": "object" }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcbuilder.local/schemas/bridge-rpc-v1.schema.json",
+  "title": "World Adapter Bridge JSON-RPC v1",
+  "type": "object",
+  "required": ["jsonrpc", "id", "method"],
+  "properties": {
+    "jsonrpc": { "const": "2.0" },
+    "id": { "type": ["string", "integer"] },
+    "method": {
+      "enum": [
+        "health",
+        "server_status",
+        "registry_query",
+        "datapack_validate",
+        "sandbox_ensure_chunks",
+        "world_read_region",
+        "world_place_blocks",
+        "world_place_structure",
+        "world_place_jigsaw",
+        "world_locate",
+        "run_command"
+      ]
+    },
+    "params": { "type": "object" }
+  }
+}
