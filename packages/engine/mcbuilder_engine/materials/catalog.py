@@ -125,7 +125,7 @@ class MaterialCatalog:
                     below = pal[int(arr[ly - 1, lz, lx])] if ly > 0 and int(arr[ly - 1, lz, lx]) >= 0 else None
                     wx, wy, wz = volume.origin.x + lx, volume.origin.y + ly, volume.origin.z + lz
 
-                    if st.id in GRAVITY_BLOCKS and (below is None or below.is_air or below.is_fluid):
+                    if ly > 0 and st.id in GRAVITY_BLOCKS and (below is None or below.is_air or below.is_fluid):
                         diagnostics.append(
                             Diagnostic(
                                 test_id="PHYS_GRAVITY_UNSUPPORTED",
@@ -135,7 +135,7 @@ class MaterialCatalog:
                                 fix_hint={"action": "place_support_below", "block": "minecraft:stone", "pos": [wx, wy - 1, wz]},
                             )
                         )
-                    if st.id in SUPPORT_DEPENDENT_BLOCKS and (st.get_prop("hanging") != "true"):
+                    if ly > 0 and st.id in SUPPORT_DEPENDENT_BLOCKS and (st.get_prop("hanging") != "true"):
                         if below is None or below.is_air:
                             # Allow wall torches/doors only if lower half matches
                             if st.id.endswith("_door") and st.get_prop("half") == "upper":

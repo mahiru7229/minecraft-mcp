@@ -77,13 +77,63 @@ DEFAULT_BIOMES: list[str] = [
 ]
 
 
+def save_registry_cache(
+    cache_path: Path,
+    blocks: list[dict[str, Any]],
+    biomes: list[str],
+    mc_version: str = "26.2",
+    pack_format: str = "107.1",
+) -> Path:
+    """Persist live server registry snapshot to a gitignored JSON cache file."""
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "mc_version": mc_version,
+        "pack_format": pack_format,
+        "blocks": blocks,
+        "biomes": biomes,
+    }
+    cache_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return cache_path
+
+
+def load_registry_cache(cache_path: Path) -> dict[str, Any] | None:
+    """Load cached MC 26.2 block/biome registry snapshot if present and valid."""
+    if not cache_path.is_file():
+        return None
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("blocks"), list) and data["blocks"]:
+            return data
+    except Exception:
+        return None
+    return None
+
+
 class MockWorldAdapter:
     """Deterministic in-memory Sandbox world modeling terrain, unloaded chunks, caves, biomes, and light."""
 
-    def __init__(self, seed: int = 4209, mc_version: str = "26.2", pack_format: str = "107.1") -> None:
+    def __init__(
+        self,
+        seed: int = 4209,
+        mc_version: str = "26.2",
+        pack_format: str = "107.1",
+        registry_cache_path: Path | None = None,
+    ) -> None:
         self.seed = seed
         self.mc_version = mc_version
         self.pack_format = pack_format
+        self.registry_cache_path = registry_cache_path
+        cached = load_registry_cache(registry_cache_path) if registry_cache_path is not None else None
+        if cached is not None:
+            self._blocks: list[dict[str, Any]] = cached["blocks"]
+            self._biomes: list[str] = cached.get("biomes") or DEFAULT_BIOMES
+            self.mc_version = str(cached.get("mc_version", mc_version))
+            self.pack_format = str(cached.get("pack_format", pack_format))
+            self._registry_source = "cache"
+        else:
+            self._blocks = DEFAULT_BLOCK_REGISTRY
+            self._biomes = DEFAULT_BIOMES
+            self._registry_source = "synthetic"
         self.loaded_chunks: set[tuple[int, int]] = set()
         self.overrides: dict[tuple[int, int, int], BlockState] = {}
         self.block_entities: dict[tuple[int, int, int], BlockEntityRecord] = {}
@@ -132,28 +182,30 @@ class MockWorldAdapter:
                 "max_y": self.max_y,
                 "sea_level": self.sea_level,
                 "loaded_chunks": len(self.loaded_chunks),
-                "loaded_blocks": len(DEFAULT_BLOCK_REGISTRY),
+                "loaded_blocks": len(self._blocks),
+                "registry_source": self._registry_source,
             }
         )
         return out
 
-    def registry_query(self, category: str = "summary", query: str = "") -> dict[str, Any]:
+    def registry_query(self, category: str = "summary", query: str = "", limit: int = 2000) -> dict[str, Any]:
         q = query.lower()
         if category == "summary":
             return {
                 "category": "summary",
                 "mc_version": self.mc_version,
                 "pack_format": self.pack_format,
-                "block_count": len(DEFAULT_BLOCK_REGISTRY),
-                "biome_count": len(DEFAULT_BIOMES),
+                "block_count": len(self._blocks),
+                "biome_count": len(self._biomes),
                 "structure_count": len(self.registered_structures),
+                "registry_source": self._registry_source,
             }
         if category == "blocks":
-            items = [b for b in DEFAULT_BLOCK_REGISTRY if not q or q in b["id"].lower()]
-            return {"category": "blocks", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
+            items = [b for b in self._blocks if not q or q in b["id"].lower()][:limit]
+            return {"category": "blocks", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items), "registry_source": self._registry_source}
         if category == "biomes":
-            items = [b for b in DEFAULT_BIOMES if not q or q in b.lower()]
-            return {"category": "biomes", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
+            items = [b for b in self._biomes if not q or q in b.lower()][:limit]
+            return {"category": "biomes", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items), "registry_source": self._registry_source}
         if category == "structures":
             items = [s for s in self.registered_structures if not q or q in s.lower()]
             return {"category": "structures", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}

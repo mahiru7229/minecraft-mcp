@@ -102,7 +102,7 @@ public final class BridgeHandlers {
     private JsonObject handleRegistryQuery(JsonObject params) {
         String category = getString(params, "category", "summary");
         String query = getString(params, "query", "").toLowerCase(Locale.ROOT);
-        int limit = Math.min(getInt(params, "limit", 200), 2000);
+        int limit = Math.min(getInt(params, "limit", 2000), 5000);
 
         JsonObject out = new JsonObject();
         out.addProperty("category", category);

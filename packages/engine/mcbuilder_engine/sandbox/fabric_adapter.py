@@ -40,8 +40,8 @@ class FabricWorldAdapter:
     def server_status(self) -> dict[str, Any]:
         return self._call("server_status")
 
-    def registry_query(self, category: str = "summary", query: str = "") -> dict[str, Any]:
-        return self._call("registry_query", {"category": category, "query": query})
+    def registry_query(self, category: str = "summary", query: str = "", limit: int = 2000) -> dict[str, Any]:
+        return self._call("registry_query", {"category": category, "query": query, "limit": limit})
 
     def datapack_validate(self, pack_path: str) -> dict[str, Any]:
         return self._call("datapack_validate", {"pack_path": pack_path})
