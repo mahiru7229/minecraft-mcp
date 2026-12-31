@@ -29,6 +29,17 @@ const TABS: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
   { key: 'placement', label: 'Placement', icon: <Eye className="w-3.5 h-3.5" /> },
 ];
 
+const MESH_REFRESH_TOOLS = new Set([
+  'blueprint_create',
+  'blueprint_decompile_nbt',
+  'build_apply_ops',
+  'build_undo',
+  'build_redo',
+  'snapshot_manage',
+  'repair_auto_bounded',
+  'reference_draft_from_brief',
+]);
+
 export default function App() {
   const [state, setState] = useState<WorkspaceState | null>(null);
   const [events, setEvents] = useState<OperationEvent[]>([]);
@@ -42,28 +53,59 @@ export default function App() {
   const [mesh, setMesh] = useState<MeshPayload | null>(null);
   const [zoom2d, setZoom2d] = useState<number>(1);
   const streamEndRef = useRef<HTMLDivElement | null>(null);
+  const followAiRef = useRef<boolean>(true);
+  const activeBpIdRef = useRef<string | null>(null);
 
   const sampleDiagnostics: DiagnosticItem[] = [];
 
-  useEffect(() => {
-    const fetchState = async () => {
-      try {
-        const res = await fetch('/api/state');
-        if (!res.ok) return;
-        const data: WorkspaceState = await res.json();
-        setState(data);
-        setEvents(data.recent_events || []);
+  const refreshStateAndMesh = async (syncFollowAi: boolean) => {
+    try {
+      const res = await fetch('/api/state');
+      if (!res.ok) return;
+      const data: WorkspaceState = await res.json();
+      setState(data);
+      setEvents(data.recent_events || []);
+      if (syncFollowAi) {
+        followAiRef.current = data.follow_ai;
         setFollowAi(data.follow_ai);
-        if (data.active_blueprint) {
-          setLayerY(data.active_blueprint.bounds.height);
-          const mr = await fetch(`/api/mesh/${data.active_blueprint.id}`);
-          if (mr.ok) setMesh(await mr.json());
-        }
-      } catch {
-        // Offline UI preview mode remains usable without daemon
       }
-    };
-    fetchState();
+      if (data.active_blueprint) {
+        if (activeBpIdRef.current !== data.active_blueprint.id) {
+          activeBpIdRef.current = data.active_blueprint.id;
+          setLayerY(data.active_blueprint.bounds.height);
+        }
+        const mr = await fetch(`/api/mesh/${data.active_blueprint.id}`);
+        if (mr.ok) setMesh(await mr.json());
+      }
+    } catch {
+      // Offline UI preview mode remains usable without daemon
+    }
+  };
+
+  const toggleFollowAi = async () => {
+    const next = !followAiRef.current;
+    followAiRef.current = next;
+    setFollowAi(next);
+    try {
+      const res = await fetch(`/api/control/follow/${next}`, { method: 'POST' });
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.follow_ai === 'boolean') {
+          followAiRef.current = data.follow_ai;
+          setFollowAi(data.follow_ai);
+        }
+      }
+    } catch {
+      // Ignore if daemon disconnected
+    }
+  };
+
+  useEffect(() => {
+    followAiRef.current = followAi;
+  }, [followAi]);
+
+  useEffect(() => {
+    void refreshStateAndMesh(true);
 
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${window.location.host}/ws/events`);
@@ -71,16 +113,19 @@ export default function App() {
       try {
         const evt: OperationEvent = JSON.parse(msg.data);
         setEvents((prev) => [...prev.slice(-199), evt]);
-        if (followAi && evt.artifacts?.length) {
+        if (followAiRef.current && evt.artifacts?.length) {
           const first = evt.artifacts[0];
           if (first.url) setSelectedArtifact(first.url);
+        }
+        if (evt.status === 'ok' && MESH_REFRESH_TOOLS.has(evt.tool)) {
+          void refreshStateAndMesh(false);
         }
       } catch {
         // Ignore malformed frame
       }
     };
     return () => ws.close();
-  }, [followAi]);
+  }, []);
 
   useEffect(() => {
     if (followAi) {
@@ -99,7 +144,7 @@ export default function App() {
         setLayerY((y) => Math.min(128, y + 1));
       } else if (e.key === ' ') {
         e.preventDefault();
-        setFollowAi((f) => !f);
+        void toggleFollowAi();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -207,15 +252,15 @@ export default function App() {
 
         {/* Center Interactive Viewport */}
         <main className="flex-1 flex flex-col min-w-0 bg-canvas">
-          <div className="h-9 px-2 bg-surface border-b border-border flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-1" role="tablist" aria-label="Viewport modes">
+          <div className="min-h-9 px-2 py-1 bg-surface border-b border-border flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0">
+            <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Viewport modes">
               {TABS.map((t, idx) => (
                 <button
                   key={t.key}
                   role="tab"
                   aria-selected={activeTab === t.key}
                   onClick={() => setActiveTab(t.key)}
-                  className={`focus-ring cursor-pointer px-2.5 py-1 rounded flex items-center gap-1.5 transition-colors ${
+                  className={`focus-ring cursor-pointer px-2 py-0.5 whitespace-nowrap rounded flex items-center gap-1.5 transition-colors ${
                     activeTab === t.key ? 'bg-accent/20 text-accent border border-accent/60' : 'text-muted hover:text-fg border border-transparent'
                   }`}
                 >
@@ -225,7 +270,7 @@ export default function App() {
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-3 font-mono text-[11px]">
+            <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px]">
               <label className="flex items-center gap-1.5">
                 <span className="text-muted">Y:</span>
                 <input
@@ -347,7 +392,7 @@ export default function App() {
             Live CLI / MCP Stream ({events.length})
           </div>
           <button
-            onClick={() => setFollowAi((f) => !f)}
+            onClick={() => void toggleFollowAi()}
             className={`focus-ring cursor-pointer px-2 py-0.5 rounded font-mono text-[10px] border ${
               followAi ? 'border-ok/70 text-ok bg-ok/10' : 'border-border text-muted bg-card'
             }`}
