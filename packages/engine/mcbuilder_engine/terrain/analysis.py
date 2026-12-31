@@ -19,7 +19,6 @@ _NON_GROUND_SUFFIXES = (
     "_stem",
     "_hyphae",
     "_sapling",
-    "_roots",
     "_flower",
     "_tulip",
     "_orchid",
@@ -31,7 +30,6 @@ _NON_GROUND_SUFFIXES = (
     "_fern",
     "_bush",
     "_grass",
-    "_carpet",
 )
 
 _NON_GROUND_NAMES = {
@@ -66,10 +64,37 @@ _NON_GROUND_NAMES = {
     "glow_lichen",
     "spore_blossom",
     "sweet_berry_bush",
+    "brown_mushroom_block",
+    "red_mushroom_block",
+    "mushroom_stem",
+    "nether_wart_block",
+    "warped_wart_block",
+    "cave_vines",
+    "cave_vines_plant",
+    "twisting_vines",
+    "twisting_vines_plant",
+    "weeping_vines",
+    "weeping_vines_plant",
+    "pale_hanging_moss",
+    "mangrove_propagule",
+    "lilac",
+    "peony",
+    "rose_bush",
+    "sunflower",
+    "pitcher_plant",
+    "torchflower",
+    "lily_pad",
+    "big_dripleaf",
+    "big_dripleaf_stem",
+    "small_dripleaf",
+    "cocoa",
+    "bee_nest",
 }
 
 
 def _is_non_ground_cover(short_name: str) -> bool:
+    if short_name in ("muddy_mangrove_roots", "mangrove_roots") or short_name.startswith(("stripped_", "potted_")):
+        return False
     if short_name in _NON_GROUND_NAMES:
         return True
     return any(short_name.endswith(sfx) for sfx in _NON_GROUND_SUFFIXES)

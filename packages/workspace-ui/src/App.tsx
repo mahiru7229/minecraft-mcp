@@ -55,27 +55,62 @@ export default function App() {
   const streamEndRef = useRef<HTMLDivElement | null>(null);
   const followAiRef = useRef<boolean>(true);
   const activeBpIdRef = useRef<string | null>(null);
+  const seenEventIdsRef = useRef<Set<string>>(new Set());
+  const stateReqIdRef = useRef<number>(0);
+  const followReqIdRef = useRef<number>(0);
+  const userToggledFollowRef = useRef<boolean>(false);
+  const refreshTimerRef = useRef<number | null>(null);
 
   const sampleDiagnostics: DiagnosticItem[] = [];
 
-  const refreshStateAndMesh = async (syncFollowAi: boolean) => {
+  const rememberEventId = (id: string) => {
+    const seen = seenEventIdsRef.current;
+    seen.add(id);
+    if (seen.size > 500) {
+      const oldest = seen.values().next().value;
+      if (oldest) seen.delete(oldest);
+    }
+  };
+
+  const refreshStateAndMesh = async (opts: { syncFollowAi: boolean; syncEvents: boolean }) => {
+    const reqId = ++stateReqIdRef.current;
     try {
       const res = await fetch('/api/state');
-      if (!res.ok) return;
+      if (!res.ok || reqId !== stateReqIdRef.current) return;
       const data: WorkspaceState = await res.json();
+      if (reqId !== stateReqIdRef.current) return;
       setState(data);
-      setEvents(data.recent_events || []);
-      if (syncFollowAi) {
+      if (opts.syncEvents) {
+        const recent = data.recent_events || [];
+        for (const evt of recent) {
+          rememberEventId(evt.event_id);
+        }
+        setEvents((prev) => {
+          const merged = [...recent];
+          const known = new Set(recent.map((e) => e.event_id));
+          for (const e of prev) {
+            if (!known.has(e.event_id)) {
+              merged.push(e);
+              known.add(e.event_id);
+            }
+          }
+          return merged.slice(-200);
+        });
+      }
+      if (opts.syncFollowAi && !userToggledFollowRef.current) {
         followAiRef.current = data.follow_ai;
         setFollowAi(data.follow_ai);
       }
       if (data.active_blueprint) {
-        if (activeBpIdRef.current !== data.active_blueprint.id) {
-          activeBpIdRef.current = data.active_blueprint.id;
+        const bpId = data.active_blueprint.id;
+        if (activeBpIdRef.current !== bpId) {
+          activeBpIdRef.current = bpId;
           setLayerY(data.active_blueprint.bounds.height);
         }
-        const mr = await fetch(`/api/mesh/${data.active_blueprint.id}`);
-        if (mr.ok) setMesh(await mr.json());
+        const mr = await fetch(`/api/mesh/${encodeURIComponent(bpId)}`);
+        if (mr.ok && reqId === stateReqIdRef.current) {
+          setMesh(await mr.json());
+        }
       }
     } catch {
       // Offline UI preview mode remains usable without daemon
@@ -83,12 +118,14 @@ export default function App() {
   };
 
   const toggleFollowAi = async () => {
+    userToggledFollowRef.current = true;
+    const reqId = ++followReqIdRef.current;
     const next = !followAiRef.current;
     followAiRef.current = next;
     setFollowAi(next);
     try {
       const res = await fetch(`/api/control/follow/${next}`, { method: 'POST' });
-      if (res.ok) {
+      if (res.ok && reqId === followReqIdRef.current) {
         const data = await res.json();
         if (typeof data.follow_ai === 'boolean') {
           followAiRef.current = data.follow_ai;
@@ -105,26 +142,40 @@ export default function App() {
   }, [followAi]);
 
   useEffect(() => {
-    void refreshStateAndMesh(true);
+    void refreshStateAndMesh({ syncFollowAi: true, syncEvents: true });
 
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${window.location.host}/ws/events`);
     ws.onmessage = (msg) => {
       try {
         const evt: OperationEvent = JSON.parse(msg.data);
+        if (seenEventIdsRef.current.has(evt.event_id)) return;
+        rememberEventId(evt.event_id);
         setEvents((prev) => [...prev.slice(-199), evt]);
         if (followAiRef.current && evt.artifacts?.length) {
           const first = evt.artifacts[0];
           if (first.url) setSelectedArtifact(first.url);
         }
         if (evt.status === 'ok' && MESH_REFRESH_TOOLS.has(evt.tool)) {
-          void refreshStateAndMesh(false);
+          if (refreshTimerRef.current !== null) {
+            window.clearTimeout(refreshTimerRef.current);
+          }
+          refreshTimerRef.current = window.setTimeout(() => {
+            refreshTimerRef.current = null;
+            void refreshStateAndMesh({ syncFollowAi: false, syncEvents: false });
+          }, 150);
         }
       } catch {
         // Ignore malformed frame
       }
     };
-    return () => ws.close();
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      ws.close();
+    };
   }, []);
 
   useEffect(() => {

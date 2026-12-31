@@ -119,6 +119,7 @@ def test_slope_heatmap_smoothing_and_ascii_labels(tmp_path: Path):
     out_p = tmp_path / "slope_smooth.png"
     render_slope_heatmap_png(hm, w, d, out_p, smooth=True)
     img = Image.open(out_p).convert("RGB")
+    assert img.width >= 500, f"Expected slope heatmap width >= 500 to avoid header clip, got {img.width}"
     colors = set(img.get_flattened_data())
     assert (245, 158, 11) in colors, "Expected smoothed yellow (10-25 deg) slope pixels"
 
@@ -184,3 +185,31 @@ async def test_locate_returns_coordinates_and_optional_origin(tmp_path: Path):
     data = _extract_tool_json(raw)
     assert data["coordinates"] == [12, 64, -8]
     assert data["distance_blocks"] == 0
+
+
+def test_terrain_profile_canopy_edge_cases():
+    from mcbuilder_core.voxel import VoxelVolume
+    from mcbuilder_engine.terrain.analysis import compute_terrain_profile
+
+    vol = VoxelVolume(4, 12, 1, origin=(0, 60, 0))
+    # col 0: muddy_mangrove_roots (solid ground) must NOT be skipped
+    vol.fill_local(0, 0, 0, 0, 4, 0, "minecraft:stone")
+    vol.set_local(0, 5, 0, "minecraft:muddy_mangrove_roots")
+    # col 1: stripped_spruce_log (structural beam) must NOT be skipped
+    vol.fill_local(1, 0, 0, 1, 4, 0, "minecraft:stone")
+    vol.set_local(1, 7, 0, "minecraft:stripped_spruce_log[axis=y]")
+    # col 2: brown_mushroom_block canopy above air above grass_block MUST be skipped
+    vol.fill_local(2, 0, 0, 2, 4, 0, "minecraft:stone")
+    vol.set_local(2, 5, 0, "minecraft:grass_block")
+    vol.set_local(2, 9, 0, "minecraft:brown_mushroom_block")
+    # col 3: pale_hanging_moss above air above grass_block MUST be skipped
+    vol.fill_local(3, 0, 0, 3, 4, 0, "minecraft:stone")
+    vol.set_local(3, 5, 0, "minecraft:grass_block")
+    vol.set_local(3, 8, 0, "minecraft:pale_hanging_moss")
+
+    prof = compute_terrain_profile(vol, (0, 0), (3, 0))
+    c0, c1, c2, c3 = prof["columns"]
+    assert c0["surface_y"] == 65
+    assert c1["surface_y"] == 67
+    assert c2["surface_y"] == 65 and not any(y in c2["cave_ys"] for y in (66, 67, 68))
+    assert c3["surface_y"] == 65 and not any(y in c3["cave_ys"] for y in (66, 67))

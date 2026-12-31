@@ -88,7 +88,7 @@ def render_slope_heatmap_png(
     _, theta_deg = compute_slope(work_heights, unloaded)
 
     pad = 36
-    img_w = max(width * cell_px + pad * 2, 460)
+    img_w = max(width * cell_px + pad * 2, 520)
     img_h = depth * cell_px + pad * 2 + 28
     img = Image.new("RGB", (img_w, img_h), (15, 23, 42))
     draw = ImageDraw.Draw(img)

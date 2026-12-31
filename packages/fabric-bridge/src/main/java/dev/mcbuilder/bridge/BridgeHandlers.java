@@ -466,27 +466,27 @@ public final class BridgeHandlers {
             originPos = new Vec3(ox, oy, oz);
         }
         JsonObject out = execCommand(cmd, originPos);
-        String output = getString(out, "output", "");
-        Matcher m = LOCATE_COORDS_PATTERN.matcher(output);
-        if (m.find()) {
-            int lx = Integer.parseInt(m.group(1));
-            String yRaw = m.group(2);
-            int lz = Integer.parseInt(m.group(3));
-            JsonArray coords = new JsonArray();
-            coords.add(lx);
-            if ("~".equals(yRaw)) {
-                coords.add(JsonNull.INSTANCE);
-            } else {
-                int ly = Integer.parseInt(yRaw);
-                coords.add(ly);
-                out.addProperty("y", ly);
-            }
-            coords.add(lz);
-            out.add("coordinates", coords);
-            out.addProperty("x", lx);
-            out.addProperty("z", lz);
-        }
         if (out.has("ok") && out.get("ok").getAsBoolean()) {
+            String output = getString(out, "output", "");
+            Matcher m = LOCATE_COORDS_PATTERN.matcher(output);
+            if (m.find()) {
+                int lx = Integer.parseInt(m.group(1));
+                String yRaw = m.group(2);
+                int lz = Integer.parseInt(m.group(3));
+                JsonArray coords = new JsonArray();
+                coords.add(lx);
+                if ("~".equals(yRaw)) {
+                    coords.add(JsonNull.INSTANCE);
+                } else {
+                    int ly = Integer.parseInt(yRaw);
+                    coords.add(ly);
+                    out.addProperty("y", ly);
+                }
+                coords.add(lz);
+                out.add("coordinates", coords);
+                out.addProperty("x", lx);
+                out.addProperty("z", lz);
+            }
             out.addProperty("distance_blocks", getInt(out, "result_code", 0));
         }
         return out;
@@ -555,7 +555,6 @@ public final class BridgeHandlers {
         }
         try {
             server.getCommands().performPrefixedCommand(stack, "/" + command);
-            if (ok[0] && code[0] == 0) code[0] = 1;
             if (feedback.isEmpty()) {
                 feedback.append(ok[0] ? "executed" : "command_failed");
             }

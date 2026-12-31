@@ -140,12 +140,6 @@ def test_live_minecraft_26_2_e2e(tmp_path: Path):
         dp_val = adapter.datapack_validate(str(pack_dir))
         assert dp_val["ok"] is True
 
-        loc = adapter.locate("biome", "minecraft:plains")
-        print(f"[LIVE MC 26.2] locate={loc}")
-        assert loc["ok"] is True
-        assert loc["output"] != "executed"
-        assert isinstance(loc.get("coordinates"), list) and len(loc["coordinates"]) == 3
-
         # 4. Read unloaded chunks BEFORE ensuring -> MUST report unloaded, NOT air
         probe_box = BoundingBox(x1=512, y1=60, z1=512, x2=520, y2=70, z2=520)
         vol_u, meta_u = adapter.read_region(probe_box, include_light=False, include_biomes=False, include_entities=False, heightmaps=True)
@@ -188,6 +182,23 @@ def test_live_minecraft_26_2_e2e(tmp_path: Path):
         structs_reg = adapter.registry_query("structures", query="ashen:")
         print(f"[LIVE MC 26.2] loaded custom structures={structs_reg}")
         assert "ashen:watchtower" in structs_reg["items"]
+
+        # Verify live locate captures real output, coordinates, and preserves distance_blocks=0
+        present_biome = next((b for b in b_slice["counts"] if b != "unloaded"), None)
+        assert present_biome is not None
+        loc_b = adapter.locate("biome", present_biome, x=0, y=target_y, z=0)
+        print(f"[LIVE MC 26.2] locate biome={loc_b}")
+        assert loc_b["ok"] is True
+        assert loc_b["output"] != "executed"
+        assert isinstance(loc_b.get("coordinates"), list) and len(loc_b["coordinates"]) == 3
+        assert loc_b["distance_blocks"] == 0
+
+        loc_s = adapter.locate("structure", "ashen:watchtower", x=0, y=target_y, z=0)
+        print(f"[LIVE MC 26.2] locate structure={loc_s}")
+        assert loc_s["output"] != "executed"
+        if loc_s["ok"]:
+            assert isinstance(loc_s.get("coordinates"), list) and len(loc_s["coordinates"]) == 3
+
         ps_res = adapter.place_structure("ashen:watchtower", 16, target_y, 16)
         print(f"[LIVE MC 26.2] /place structure result={ps_res}")
         assert ps_res["ok"] is True
