@@ -105,11 +105,11 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         def _run() -> dict[str, Any]:
             vol = service.get_blueprint_volume(blueprint_id)
             png_p = service._artifact_path(f"{blueprint_id}_sec_{axis}_{coordinate}.png")
-            _, meta = render_cross_section(vol, axis, coordinate, thickness, output_path=png_p)
+            _, meta = render_cross_section(vol, axis, coordinate, thickness, output_path=png_p, custom_palette=service.texture_palette)
             arts = [{"artifact_id": png_p.name, "kind": "png", "label": f"section_{axis}", "path": str(png_p), "url": f"/api/artifacts/{png_p.name}"}]
             if axis.lower() == "y":
                 svg_p = service._artifact_path(f"{blueprint_id}_slice_y_{coordinate}.svg")
-                render_floor_slice_svg(vol, coordinate, output_path=svg_p, title=blueprint_id)
+                render_floor_slice_svg(vol, coordinate, output_path=svg_p, title=blueprint_id, custom_palette=service.texture_palette)
                 arts.append({"artifact_id": svg_p.name, "kind": "svg", "label": "slice_svg", "path": str(svg_p), "url": f"/api/artifacts/{svg_p.name}"})
             return {"meta": meta, "artifacts": arts}
         return await service.run_tracked("inspect_cross_section", _run)
@@ -236,7 +236,7 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         """Generate full CAD-style drawing set (floor plans SVG, 4 elevations, 2x2 Jigsaw grid, sections, exploded, schedule)."""
         def _run() -> dict[str, Any]:
             mbp = service.blueprints[blueprint_id]
-            res = generate_drawing_set(mbp, service.artifacts_dir / f"drawings_{blueprint_id}")
+            res = generate_drawing_set(mbp, service.artifacts_dir / f"drawings_{blueprint_id}", custom_palette=service.texture_palette)
             for a in res["artifacts"]:
                 a["url"] = f"/api/artifacts/{Path(a['path']).name}"
             return res

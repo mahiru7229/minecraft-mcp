@@ -16,7 +16,13 @@ from mcbuilder_engine.visualization.renderer3d import CameraSpec, render_explode
 _ROOM_FILLS = ["rgba(56,189,248,0.12)", "rgba(34,197,94,0.12)", "rgba(245,158,11,0.12)", "rgba(168,85,247,0.12)"]
 
 
-def render_floor_plan_svg(mbp: BlueprintMBP, floor: FloorSpec, output_path: Path, cell: int = 24) -> Path:
+def render_floor_plan_svg(
+    mbp: BlueprintMBP,
+    floor: FloorSpec,
+    output_path: Path,
+    cell: int = 24,
+    custom_palette: dict[str, tuple[int, int, int]] | None = None,
+) -> Path:
     """Render CAD-style SVG floor plan cut at y_floor+1 with underlay, dashed overhead, rooms, and symbols."""
     vol = mbp.compile_volume()
     arr = vol.to_dense_array()
@@ -59,7 +65,7 @@ def render_floor_plan_svg(mbp: BlueprintMBP, floor: FloorSpec, output_path: Path
 
             # Underlay floor
             if f_idx > STRUCTURE_VOID_ID:
-                r, g, b = get_block_color(pal[f_idx])
+                r, g, b = get_block_color(pal[f_idx], custom_palette)
                 parts.append(f'<rect x="{px}" y="{py}" width="{cell}" height="{cell}" fill="rgba({r},{g},{b},0.28)" stroke="#1E293B" stroke-width="0.6"/>')
             else:
                 parts.append(f'<rect x="{px}" y="{py}" width="{cell}" height="{cell}" fill="#0F172A" stroke="#1E293B" stroke-width="0.5"/>')
@@ -133,7 +139,11 @@ def render_floor_plan_svg(mbp: BlueprintMBP, floor: FloorSpec, output_path: Path
     return output_path
 
 
-def render_jigsaw_rotation_grid_png(mbp: BlueprintMBP, output_path: Path) -> Path:
+def render_jigsaw_rotation_grid_png(
+    mbp: BlueprintMBP,
+    output_path: Path,
+    custom_palette: dict[str, tuple[int, int, int]] | None = None,
+) -> Path:
     """Render a 2x2 Jigsaw rotation preview grid (0°, 90°, 180°, 270°) for orientation inspection."""
     vol = mbp.compile_volume()
     tile_w, tile_h = 420, 320
@@ -146,14 +156,21 @@ def render_jigsaw_rotation_grid_png(mbp: BlueprintMBP, output_path: Path) -> Pat
     ]
     for col, row, rot in rotations:
         tv = vol.transformed(rot)
-        res = render_volume(tv, CameraSpec(view=f"rot_{rot.degrees}", yaw_deg=45.0, pitch_deg=30.0, width=tile_w, height=tile_h))
+        res = render_volume(
+            tv,
+            CameraSpec(view=f"rot_{rot.degrees}", yaw_deg=45.0, pitch_deg=30.0, width=tile_w, height=tile_h, custom_palette=custom_palette),
+        )
         sheet.paste(res.image, (col * tile_w, row * tile_h))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(output_path, format="PNG")
     return output_path
 
 
-def generate_drawing_set(mbp: BlueprintMBP, out_dir: Path) -> dict[str, Any]:
+def generate_drawing_set(
+    mbp: BlueprintMBP,
+    out_dir: Path,
+    custom_palette: dict[str, tuple[int, int, int]] | None = None,
+) -> dict[str, Any]:
     """Generate full CAD drawing set: Floor Plans, 4 Elevations, 2x2 Jigsaw Grid, Sections, Exploded, Material Schedule."""
     out_dir.mkdir(parents=True, exist_ok=True)
     vol = mbp.compile_volume()
@@ -162,31 +179,39 @@ def generate_drawing_set(mbp: BlueprintMBP, out_dir: Path) -> dict[str, Any]:
     # 1. Floor plans
     floors = mbp.floors or [FloorSpec(id="ground", y_min=0, y_floor=0, y_ceiling=vol.height - 1, purpose="auto")]
     for fl in floors:
-        fp = render_floor_plan_svg(mbp, fl, out_dir / f"{mbp.id}_floor_{fl.id}.svg")
+        fp = render_floor_plan_svg(mbp, fl, out_dir / f"{mbp.id}_floor_{fl.id}.svg", custom_palette=custom_palette)
         artifacts.append({"kind": "svg", "label": f"floor_plan_{fl.id}", "path": str(fp)})
 
     # 2. Four directional elevations
     for view in ("front", "back", "left", "right"):
         ep = out_dir / f"{mbp.id}_elevation_{view}.png"
-        render_volume(vol, CameraSpec(view=view, width=640, height=480), output_path=ep)
+        render_volume(vol, CameraSpec(view=view, width=640, height=480, custom_palette=custom_palette), output_path=ep)
         artifacts.append({"kind": "png", "label": f"elevation_{view}", "path": str(ep)})
 
     # 3. 2x2 Jigsaw rotation preview grid
-    jp = render_jigsaw_rotation_grid_png(mbp, out_dir / f"{mbp.id}_jigsaw_2x2.png")
+    jp = render_jigsaw_rotation_grid_png(mbp, out_dir / f"{mbp.id}_jigsaw_2x2.png", custom_palette=custom_palette)
     artifacts.append({"kind": "png", "label": "jigsaw_rotation_grid_2x2", "path": str(jp)})
 
     # 4. Longitudinal & transverse sections
     sx_p = out_dir / f"{mbp.id}_section_x.png"
-    render_volume(vol, CameraSpec(view="right", clip_min=(vol.width // 2, 0, 0), clip_max=(vol.width // 2, vol.height - 1, vol.depth - 1)), output_path=sx_p)
+    render_volume(
+        vol,
+        CameraSpec(view="right", clip_min=(vol.width // 2, 0, 0), clip_max=(vol.width // 2, vol.height - 1, vol.depth - 1), custom_palette=custom_palette),
+        output_path=sx_p,
+    )
     artifacts.append({"kind": "png", "label": "section_x", "path": str(sx_p)})
 
     sz_p = out_dir / f"{mbp.id}_section_z.png"
-    render_volume(vol, CameraSpec(view="front", clip_min=(0, 0, vol.depth // 2), clip_max=(vol.width - 1, vol.height - 1, vol.depth // 2)), output_path=sz_p)
+    render_volume(
+        vol,
+        CameraSpec(view="front", clip_min=(0, 0, vol.depth // 2), clip_max=(vol.width - 1, vol.height - 1, vol.depth // 2), custom_palette=custom_palette),
+        output_path=sz_p,
+    )
     artifacts.append({"kind": "png", "label": "section_z", "path": str(sz_p)})
 
     # 5. Exploded floor view
     exp_p = out_dir / f"{mbp.id}_exploded.png"
-    render_exploded_floors(vol, [(f.id, f.y_min, f.y_ceiling) for f in floors], output_path=exp_p)
+    render_exploded_floors(vol, [(f.id, f.y_min, f.y_ceiling) for f in floors], output_path=exp_p, custom_palette=custom_palette)
     artifacts.append({"kind": "png", "label": "exploded_floors", "path": str(exp_p)})
 
     # 6. Material schedule JSON

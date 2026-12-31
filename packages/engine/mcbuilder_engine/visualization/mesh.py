@@ -16,6 +16,7 @@ def export_face_culled_mesh(
     max_y: int | None = None,
     semantic_labels: np.ndarray | None = None,
     foliage_strip: bool = False,
+    custom_palette: dict[str, tuple[int, int, int]] | None = None,
 ) -> dict[str, Any]:
     """Export compact face-culled quad buffers for Three.js rendering."""
     arr = volume.to_dense_array()
@@ -35,7 +36,7 @@ def export_face_culled_mesh(
         lbl = int(semantic_labels[ly, lz, lx]) if semantic_labels is not None else 1
         if foliage_strip and lbl == 4 and is_foliage_block(state):
             continue
-        rgb = get_block_color(state)
+        rgb = get_block_color(state, custom_palette)
         alpha = get_block_alpha(state)
         if lbl == 5:
             rgb = (239, 68, 68)

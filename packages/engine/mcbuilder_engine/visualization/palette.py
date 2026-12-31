@@ -7,10 +7,50 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image
 
 from mcbuilder_core.block_state import BlockState
 from mcbuilder_core.security import resolve_allowed_path
+
+# Default Plains biome tints applied to grayscale tintable textures inside client JAR
+_GRASS_TINT = (121, 192, 90)
+_FOLIAGE_TINT = (119, 171, 47)
+_WATER_TINT = (63, 118, 228)
+
+_GRASS_TINT_STEMS = {"grass_block_top", "short_grass", "tall_grass_top", "tall_grass_bottom", "fern", "sugar_cane"}
+_NON_TINTED_LEAVES = {"cherry_leaves", "azalea_leaves", "flowering_azalea_leaves", "pale_oak_leaves"}
+_WATER_TINT_STEMS = {"water", "water_still", "water_flow"}
+
+_EXACT_ALIASES: dict[str, tuple[str, ...]] = {
+    "grass_block": ("grass_block_top", "grass_block_side"),
+    "water": ("water_still", "water_flow"),
+    "lava": ("lava_still", "lava_flow"),
+    "snow_block": ("snow",),
+    "quartz_block": ("quartz_block_side", "quartz_block_top"),
+    "smooth_quartz": ("quartz_block_bottom", "quartz_block_top"),
+    "sandstone": ("sandstone_side", "sandstone_top"),
+    "red_sandstone": ("red_sandstone_side", "red_sandstone_top"),
+    "cut_sandstone": ("cut_sandstone", "sandstone_side"),
+    "chiseled_quartz_block": ("chiseled_quartz_block", "quartz_block_side"),
+    "glass_pane": ("glass",),
+    "iron_bars": ("iron_bars",),
+    "chain": ("chain", "iron_block"),
+}
+
+_DERIVATIVE_SUFFIXES = (
+    "_fence_gate",
+    "_pressure_plate",
+    "_hanging_sign",
+    "_trapdoor",
+    "_stairs",
+    "_button",
+    "_fence",
+    "_slab",
+    "_wall",
+    "_door",
+    "_sign",
+)
 
 # Clean-room synthetic RGB palette (zero Mojang textures bundled in repository)
 CLEAN_ROOM_COLORS: dict[str, tuple[int, int, int]] = {
@@ -94,9 +134,49 @@ def deterministic_color(identifier: str) -> tuple[int, int, int]:
     return (80 + digest[0] % 150, 80 + digest[1] % 150, 80 + digest[2] % 150)
 
 
+def _resolve_custom_color(state_id: str, custom_palette: dict[str, tuple[int, int, int]]) -> tuple[int, int, int] | None:
+    if state_id in custom_palette:
+        return custom_palette[state_id]
+    if not state_id.startswith("minecraft:"):
+        return None
+    stem = state_id.split(":", 1)[1]
+    candidates: list[str] = []
+
+    if stem in _EXACT_ALIASES:
+        candidates.extend(_EXACT_ALIASES[stem])
+
+    for suffix in _DERIVATIVE_SUFFIXES:
+        if stem.endswith(suffix):
+            base = stem[: -len(suffix)]
+            candidates.extend(
+                [
+                    base,
+                    f"{base}s",
+                    f"{base}_planks",
+                    f"{base}_block_side",
+                    f"{base}_block_top",
+                    f"{base}_block",
+                    f"{base}_side",
+                    f"{base}_top",
+                    f"{base}_bottom",
+                    f"{base}_door_bottom",
+                ]
+            )
+            break
+
+    candidates.extend([f"{stem}_top", f"{stem}_side", f"{stem}_front"])
+    for cand in candidates:
+        key = f"minecraft:{cand}"
+        if key in custom_palette:
+            return custom_palette[key]
+    return None
+
+
 def get_block_color(state: BlockState, custom_palette: dict[str, tuple[int, int, int]] | None = None) -> tuple[int, int, int]:
-    if custom_palette and state.id in custom_palette:
-        return custom_palette[state.id]
+    if custom_palette:
+        resolved = _resolve_custom_color(state.id, custom_palette)
+        if resolved is not None:
+            return resolved
     if state.id in CLEAN_ROOM_COLORS:
         return CLEAN_ROOM_COLORS[state.id]
     return deterministic_color(state.id)
@@ -135,10 +215,20 @@ def block_geometry_kind(state: BlockState) -> str:
     return "full_cube"
 
 
+def _apply_tint(rgb: tuple[int, int, int], tint: tuple[int, int, int]) -> tuple[int, int, int]:
+    return (
+        max(0, min(255, int(rgb[0] * tint[0] / 255.0))),
+        max(0, min(255, int(rgb[1] * tint[1] / 255.0))),
+        max(0, min(255, int(rgb[2] * tint[2] / 255.0))),
+    )
+
+
 def load_local_jar_average_colors(jar_path: str | Path, allowed_roots: list[Path]) -> dict[str, tuple[int, int, int]]:
     """Optional runtime-only texture color extractor from user-supplied local client JAR.
 
-    Enforces path allowlisting and never persists extracted textures into the repository.
+    Uses numpy for fast extraction, applies default Plains biome tint to grayscale
+    grass/foliage/water textures, enforces path allowlisting, and never persists
+    extracted textures into the repository.
     """
     resolved = resolve_allowed_path(jar_path, allowed_roots)
     if not resolved.is_file():
@@ -151,11 +241,17 @@ def load_local_jar_average_colors(jar_path: str | Path, allowed_roots: list[Path
                 continue
             stem = info.filename[len(prefix) : -4]
             with zf.open(info) as fh:
-                img = Image.open(fh).convert("RGBA")
-                pixels = [p[:3] for p in img.getdata() if p[3] > 32]
-                if pixels:
-                    r = sum(p[0] for p in pixels) // len(pixels)
-                    g = sum(p[1] for p in pixels) // len(pixels)
-                    b = sum(p[2] for p in pixels) // len(pixels)
-                    colors[f"minecraft:{stem}"] = (r, g, b)
+                arr = np.asarray(Image.open(fh).convert("RGBA"))
+            mask = arr[:, :, 3] > 32
+            if not np.any(mask):
+                continue
+            mean_rgb = arr[mask, :3].mean(axis=0)
+            rgb = (int(round(float(mean_rgb[0]))), int(round(float(mean_rgb[1]))), int(round(float(mean_rgb[2]))))
+            if stem in _GRASS_TINT_STEMS:
+                rgb = _apply_tint(rgb, _GRASS_TINT)
+            elif (stem.endswith("_leaves") or stem == "vine") and stem not in _NON_TINTED_LEAVES:
+                rgb = _apply_tint(rgb, _FOLIAGE_TINT)
+            elif stem in _WATER_TINT_STEMS:
+                rgb = _apply_tint(rgb, _WATER_TINT)
+            colors[f"minecraft:{stem}"] = rgb
     return colors

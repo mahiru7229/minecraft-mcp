@@ -55,6 +55,7 @@ from mcbuilder_engine.terrain.maps import render_contour_svg, render_heightmap_p
 from mcbuilder_engine.validation.suite import export_verified_datapack, run_validation_suites
 from mcbuilder_engine.visualization.mesh import export_face_culled_mesh
 from mcbuilder_engine.visualization.occlusion import analyze_occlusion
+from mcbuilder_engine.visualization.palette import load_local_jar_average_colors
 from mcbuilder_engine.visualization.renderer3d import CameraSpec, render_exploded_floors, render_volume
 from mcbuilder_engine.visualization.sections import render_cross_section, render_floor_slice_svg
 
@@ -105,6 +106,14 @@ class BuilderService:
         self.active_blueprint_id: str | None = None
         self.active_camera: dict[str, Any] = {"view": "iso_se", "yaw_deg": 45.0, "pitch_deg": 35.264}
         self._catalog_cache: MaterialCatalog | None = None
+        self._texture_palette_cache: dict[str, tuple[int, int, int]] | None = None
+
+    @property
+    def texture_palette(self) -> dict[str, tuple[int, int, int]] | None:
+        if self._texture_palette_cache is None and self.texture_jar is not None:
+            # Read-only allowlist scoped strictly to the user-supplied JAR file parent
+            self._texture_palette_cache = load_local_jar_average_colors(self.texture_jar, [self.texture_jar.parent])
+        return self._texture_palette_cache
 
     def _ensure_server_manager(self, seed: int | None = None, level_type: str | None = None) -> SandboxServerManager:
         if self.server_manager is None:
@@ -304,7 +313,16 @@ class BuilderService:
         artifacts: list[dict[str, Any]] = []
         for v in view_list:
             out_p = self._artifact_path(f"{blueprint_id}_{v}.png")
-            render_volume(vol, CameraSpec(view=v, foliage_strip=foliage_strip, terrain_ghost_opacity=terrain_ghost_opacity), output_path=out_p)
+            render_volume(
+                vol,
+                CameraSpec(
+                    view=v,
+                    foliage_strip=foliage_strip,
+                    terrain_ghost_opacity=terrain_ghost_opacity,
+                    custom_palette=self.texture_palette,
+                ),
+                output_path=out_p,
+            )
             artifacts.append({"artifact_id": out_p.name, "kind": "png", "label": v, "path": str(out_p), "url": f"/api/artifacts/{out_p.name}"})
         self.active_camera = {"view": view_list[-1], "views": view_list}
         mbp = self.blueprints.get(blueprint_id)
@@ -314,7 +332,7 @@ class BuilderService:
 
     def mesh_for_blueprint(self, blueprint_id: str, max_y: int | None = None) -> dict[str, Any]:
         vol = self.get_blueprint_volume(blueprint_id)
-        return export_face_culled_mesh(vol, max_y=max_y)
+        return export_face_culled_mesh(vol, max_y=max_y, custom_palette=self.texture_palette)
 
     def safe_path(self, candidate: str) -> Path:
         return resolve_allowed_path(candidate, self.allowed_roots)

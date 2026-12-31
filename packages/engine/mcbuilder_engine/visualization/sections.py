@@ -18,6 +18,7 @@ def render_cross_section(
     coordinate: int,
     thickness: int = 1,
     output_path: Path | None = None,
+    custom_palette: dict[str, tuple[int, int, int]] | None = None,
 ) -> tuple[RenderResult, dict[str, Any]]:
     """Render a read-only cross-section along x, y, or z without mutating the source volume."""
     ax = axis.lower()
@@ -25,15 +26,15 @@ def render_cross_section(
     if ax == "y":
         c0 = max(0, min(volume.height - 1, coordinate))
         c1 = min(volume.height - 1, c0 + t - 1)
-        cam = CameraSpec(view="top", clip_min=(0, c0, 0), clip_max=(volume.width - 1, c1, volume.depth - 1))
+        cam = CameraSpec(view="top", clip_min=(0, c0, 0), clip_max=(volume.width - 1, c1, volume.depth - 1), custom_palette=custom_palette)
     elif ax == "x":
         c0 = max(0, min(volume.width - 1, coordinate))
         c1 = min(volume.width - 1, c0 + t - 1)
-        cam = CameraSpec(view="right", clip_min=(c0, 0, 0), clip_max=(c1, volume.height - 1, volume.depth - 1))
+        cam = CameraSpec(view="right", clip_min=(c0, 0, 0), clip_max=(c1, volume.height - 1, volume.depth - 1), custom_palette=custom_palette)
     elif ax == "z":
         c0 = max(0, min(volume.depth - 1, coordinate))
         c1 = min(volume.depth - 1, c0 + t - 1)
-        cam = CameraSpec(view="front", clip_min=(0, 0, c0), clip_max=(volume.width - 1, volume.height - 1, c1))
+        cam = CameraSpec(view="front", clip_min=(0, 0, c0), clip_max=(volume.width - 1, volume.height - 1, c1), custom_palette=custom_palette)
     else:
         raise ValueError(f"Unsupported section axis: {axis!r}; expected 'x', 'y', or 'z'")
 
@@ -82,6 +83,7 @@ def render_floor_slice_svg(
     y_index: int,
     output_path: Path | None = None,
     title: str = "Floor Slice",
+    custom_palette: dict[str, tuple[int, int, int]] | None = None,
 ) -> str:
     """Emit crisp vector SVG for a single Y slice with hatching for unloaded chunks."""
     cell = 20
@@ -113,7 +115,7 @@ def render_floor_slice_svg(
                 parts.append(f'<rect x="{px}" y="{py}" width="{cell}" height="{cell}" fill="#1E293B" stroke="#38BDF8" stroke-dasharray="2,2" stroke-width="0.8"/>')
             else:
                 st = pal[idx]
-                r, g, b = get_block_color(st)
+                r, g, b = get_block_color(st, custom_palette)
                 parts.append(f'<rect x="{px}" y="{py}" width="{cell}" height="{cell}" fill="rgb({r},{g},{b})" stroke="#0F172A" stroke-width="0.6"/>')
                 if st.id == "minecraft:jigsaw":
                     parts.append(f'<text x="{px+5}" y="{py+14}" fill="#FFFFFF" font-family="JetBrains Mono" font-size="11">J</text>')

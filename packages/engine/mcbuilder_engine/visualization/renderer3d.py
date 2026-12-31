@@ -441,6 +441,7 @@ def render_exploded_floors(
     floor_ranges: list[tuple[str, int, int]],
     gap: int = 4,
     output_path: Path | None = None,
+    custom_palette: dict[str, tuple[int, int, int]] | None = None,
 ) -> RenderResult:
     """Create a preview-only vertically exploded VoxelVolume separating floors along +Y."""
     total_h = sum((y1 - y0 + 1) + gap for _, y0, y1 in floor_ranges)
@@ -459,4 +460,4 @@ def render_exploded_floors(
                         exploded.set_local(lx, cursor_y, lz, pal[idx])
             cursor_y += 1
         cursor_y += gap
-    return render_volume(exploded, CameraSpec(view="iso_se", zoom=0.95), output_path=output_path)
+    return render_volume(exploded, CameraSpec(view="iso_se", zoom=0.95, custom_palette=custom_palette), output_path=output_path)
