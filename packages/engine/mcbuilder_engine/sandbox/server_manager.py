@@ -1,0 +1,183 @@
+"""Self-managed headless Fabric 26.2 Dedicated Server lifecycle manager.
+
+Downloads Fabric server launcher + Fabric API strictly at runtime into gitignored
+.runtime/sandbox/ so zero Mojang/Fabric JARs are ever committed to the repository.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+
+from mcbuilder_engine.sandbox.fabric_adapter import FabricWorldAdapter
+
+MC_VERSION = "26.2"
+FABRIC_LOADER_VERSION = "0.20.1"
+FABRIC_INSTALLER_VERSION = "2.0.1"
+FABRIC_API_VERSION = "0.161.2+26.2"
+
+FABRIC_SERVER_JAR_URL = (
+    f"https://meta.fabricmc.net/v2/versions/loader/{MC_VERSION}/{FABRIC_LOADER_VERSION}/{FABRIC_INSTALLER_VERSION}/server/jar"
+)
+FABRIC_API_JAR_URL = (
+    f"https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/{FABRIC_API_VERSION}/fabric-api-{FABRIC_API_VERSION}.jar"
+)
+
+
+class SandboxServerManager:
+    """Manages a single sequential headless Fabric 26.2 test server JVM."""
+
+    def __init__(
+        self,
+        runtime_dir: Path,
+        bridge_jar: Path,
+        port: int = 18765,
+        mc_port: int = 25575,
+        memory: str = "2G",
+        seed: int = 4209,
+        level_type: str = "minecraft:normal",
+    ) -> None:
+        self.runtime_dir = runtime_dir.resolve()
+        self.bridge_jar = bridge_jar.resolve()
+        self.port = port
+        self.mc_port = mc_port
+        self.memory = memory
+        self.seed = seed
+        self.level_type = level_type
+        self.token = secrets.token_hex(24)
+        self._proc: subprocess.Popen[str] | None = None
+        self.adapter = FabricWorldAdapter(host="127.0.0.1", port=self.port, token=self.token)
+
+    @property
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def bootstrap(self, force_download: bool = False) -> None:
+        """Prepare .runtime/sandbox/ with Fabric 26.2 launcher, Fabric API, and our bridge mod."""
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        mods_dir = self.runtime_dir / "mods"
+        mods_dir.mkdir(exist_ok=True)
+
+        launcher_jar = self.runtime_dir / "fabric-server-launch.jar"
+        if force_download or not launcher_jar.is_file():
+            self._download(FABRIC_SERVER_JAR_URL, launcher_jar)
+
+        api_jar = mods_dir / f"fabric-api-{FABRIC_API_VERSION}.jar"
+        if force_download or not api_jar.is_file():
+            self._download(FABRIC_API_JAR_URL, api_jar)
+
+        if not self.bridge_jar.is_file():
+            raise FileNotFoundError(f"Built bridge mod jar not found: {self.bridge_jar}")
+        shutil.copy2(self.bridge_jar, mods_dir / self.bridge_jar.name)
+
+        (self.runtime_dir / "eula.txt").write_text("eula=true\n", encoding="utf-8")
+        self._write_server_properties()
+
+    def _write_server_properties(self) -> None:
+        props = "\n".join(
+            [
+                f"server-port={self.mc_port}",
+                "server-ip=127.0.0.1",
+                "online-mode=false",
+                "enable-command-block=true",
+                "allow-flight=true",
+                "max-players=2",
+                "view-distance=6",
+                "simulation-distance=4",
+                "spawn-protection=0",
+                "sync-chunk-writes=false",
+                "level-name=world",
+                f"level-seed={self.seed}",
+                f"level-type={self.level_type}",
+                "gamemode=creative",
+                "difficulty=normal",
+            ]
+        ) + "\n"
+        (self.runtime_dir / "server.properties").write_text(props, encoding="utf-8")
+
+    def install_datapack(self, pack_dir: Path, world_name: str = "world") -> Path:
+        dest_root = self.runtime_dir / world_name / "datapacks"
+        dest_root.mkdir(parents=True, exist_ok=True)
+        dest = dest_root / pack_dir.name
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(pack_dir, dest)
+        return dest
+
+    def start(self, wait_seconds: int = 180) -> None:
+        if self.is_running:
+            return
+        self.bootstrap()
+        env = os.environ.copy()
+        env["MCBUILDER_BRIDGE_PORT"] = str(self.port)
+        env["MCBUILDER_BRIDGE_TOKEN"] = self.token
+        env["MCBUILDER_ALLOW_CHUNK_GEN"] = "true"
+
+        log_path = self.runtime_dir / "server-stdout.log"
+        log_file = open(log_path, "w", encoding="utf-8")
+        self._proc = subprocess.Popen(
+            ["java", f"-Xmx{self.memory}", "-jar", "fabric-server-launch.jar", "nogui"],
+            cwd=str(self.runtime_dir),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+        deadline = time.monotonic() + wait_seconds
+        while time.monotonic() < deadline:
+            if not self.is_running:
+                log_tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+                raise RuntimeError(f"Fabric 26.2 server exited prematurely:\n{log_tail}")
+            try:
+                res = self.adapter.health()
+                if res.get("ok"):
+                    return
+            except Exception:
+                time.sleep(1.5)
+        self.stop()
+        log_tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+        raise TimeoutError(f"Fabric 26.2 bridge did not become healthy within {wait_seconds}s:\n{log_tail}")
+
+    def stop(self, timeout: int = 30) -> None:
+        if self._proc is None:
+            return
+        if self._proc.poll() is None:
+            try:
+                if self._proc.stdin:
+                    self._proc.stdin.write("stop\n")
+                    self._proc.stdin.flush()
+                self._proc.wait(timeout=timeout)
+            except Exception:
+                self._proc.kill()
+                self._proc.wait(timeout=10)
+        self._proc = None
+
+    def restart(self, new_seed: int | None = None, level_type: str | None = None, wipe_world: bool = False) -> None:
+        self.stop()
+        if new_seed is not None:
+            self.seed = new_seed
+        if level_type is not None:
+            self.level_type = level_type
+        if wipe_world:
+            wdir = self.runtime_dir / "world"
+            if wdir.exists():
+                shutil.rmtree(wdir)
+        self._write_server_properties()
+        self.start()
+
+    @staticmethod
+    def _download(url: str, dest: Path) -> None:
+        with httpx.Client(follow_redirects=True, timeout=180.0) as client:
+            with client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                with open(dest, "wb") as f:
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        f.write(chunk)
