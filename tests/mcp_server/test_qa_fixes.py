@@ -213,3 +213,74 @@ def test_terrain_profile_canopy_edge_cases():
     assert c1["surface_y"] == 67
     assert c2["surface_y"] == 65 and not any(y in c2["cave_ys"] for y in (66, 67, 68))
     assert c3["surface_y"] == 65 and not any(y in c3["cave_ys"] for y in (66, 67))
+
+
+def test_placement_test_tracks_offset_and_rotated_structure(tmp_path: Path):
+    from mcbuilder_core.coords import Mirror, Rotation, Vec3i
+    from mcbuilder_engine.placement.evaluator import placement_test_in_sandbox
+    from mcbuilder_engine.sandbox.mock_adapter import MockWorldAdapter
+
+    class ShiftedVanillaAdapter(MockWorldAdapter):
+        def place_structure(
+            self,
+            structure_id: str,
+            x: int,
+            y: int,
+            z: int,
+            rotation: str = "NONE",
+            mirror: str = "NONE",
+            dimension: str = "minecraft:overworld",
+        ) -> dict[str, Any]:
+            # Mimic vanilla /place structure: ignore requested rotation, rotate 180 deg, shift west/down/north
+            template = self.registered_structures[structure_id]
+            rot = template.transformed(Rotation.CLOCKWISE_180, Mirror.NONE)
+            rot.origin = Vec3i(x=x - 14, y=y - 2, z=z - 12)
+            return self.place_blocks(rot, dimension=dimension, include_air=True)
+
+    # Asymmetric structure so CLOCKWISE_180 is unambiguously distinguishable
+    mbp = BlueprintMBP(
+        id="asym_tower",
+        name="Asymmetric Tower",
+        bounds=BoundsSpec(width=7, height=6, depth=7),
+        primitives=[
+            PrimitiveSpec(op="fill", x1=0, y1=0, z1=0, x2=6, y2=0, z2=6, block="minecraft:stone_bricks"),
+            PrimitiveSpec(op="walls", x1=0, y1=1, z1=0, x2=6, y2=4, z2=6, block="minecraft:spruce_planks"),
+            PrimitiveSpec(op="fill", x1=0, y1=5, z1=0, x2=6, y2=5, z2=6, block="minecraft:dark_oak_planks"),
+            # Unique corner marker at (0, 1..4, 0) using deepslate_bricks + lantern
+            PrimitiveSpec(op="fill", x1=0, y1=1, z1=0, x2=1, y2=4, z2=1, block="minecraft:deepslate_bricks"),
+            PrimitiveSpec(op="set", x1=0, y1=2, z1=1, block="minecraft:lantern[hanging=false]"),
+        ],
+    )
+    planned = mbp.compile_volume()
+    adapter = ShiftedVanillaAdapter()
+    adapter.registered_structures["qa:shifted"] = planned
+
+    res = placement_test_in_sandbox(adapter, "qa:shifted", planned, (0, 64, 0), tmp_path / "out", Rotation.NONE)
+    assert res["semantic_counts"]["STRUCTURE_INTACT"] >= int(planned.count_summary()["blocks"] * 0.9)
+    assert res["site_visually_verified"] is True
+    assert res["inferred_rotation"] == "CLOCKWISE_180"
+    assert res["actual_structure_box"]["x1"] == -14
+    assert res["offset_from_requested"] == [-14, -2, -12]
+
+
+def test_placement_test_blocks_mode_exact_origin(tmp_path: Path):
+    from mcbuilder_core.coords import Rotation
+    from mcbuilder_engine.placement.evaluator import placement_test_in_sandbox
+    from mcbuilder_engine.sandbox.mock_adapter import MockWorldAdapter
+
+    planned = _make_sample_bp("blocks_hut").compile_volume()
+    adapter = MockWorldAdapter()
+    # Notice qa:unregistered is intentionally NOT registered — blocks mode stamps directly
+    res = placement_test_in_sandbox(
+        adapter,
+        "qa:unregistered",
+        planned,
+        (0, 64, 0),
+        tmp_path / "out_blocks",
+        Rotation.NONE,
+        placement_mode="blocks",
+    )
+    assert res["placement_result"]["mode"] == "blocks"
+    assert res["semantic_counts"]["STRUCTURE_INTACT"] > 0
+    assert res["site_visually_verified"] is True
+    assert res["offset_from_requested"] == [0, 0, 0]

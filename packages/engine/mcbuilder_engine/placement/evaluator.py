@@ -8,9 +8,9 @@ from typing import Any
 
 import numpy as np
 
-from mcbuilder_core.coords import BoundingBox, Mirror, Rotation
+from mcbuilder_core.coords import BoundingBox, Mirror, Rotation, Vec3i
 from mcbuilder_core.models import WorldAdapter
-from mcbuilder_core.voxel import AIR_ID, STRUCTURE_VOID_ID, UNLOADED_ID, VoxelVolume
+from mcbuilder_core.voxel import AIR_ID, STRUCTURE_VOID_ID, UNLOADED_ID, VoxelCellKind, VoxelVolume
 from mcbuilder_engine.visualization.renderer3d import CameraSpec, render_volume
 
 # 5-label 3D semantic voxel codes
@@ -301,6 +301,112 @@ def render_occlusion_mitigation_suite(
     }
 
 
+def _crop_volume(vol: VoxelVolume, world_box: BoundingBox) -> VoxelVolume:
+    """Slice a VoxelVolume cleanly to world_box (contained within vol.bounds)."""
+    x0 = world_box.x1 - vol.origin.x
+    y0 = world_box.y1 - vol.origin.y
+    z0 = world_box.z1 - vol.origin.z
+    x1 = x0 + world_box.width
+    y1 = y0 + world_box.height
+    z1 = z0 + world_box.depth
+
+    src = vol.to_dense_array()
+    sub = src[y0:y1, z0:z1, x0:x1]
+    out = VoxelVolume(world_box.width, world_box.height, world_box.depth, origin=world_box.origin, default_fill=VoxelCellKind.UNLOADED)
+    pal = vol.palette
+    for ly in range(world_box.height):
+        for lz in range(world_box.depth):
+            for lx in range(world_box.width):
+                idx = int(sub[ly, lz, lx])
+                if idx == UNLOADED_ID:
+                    out.set_unloaded_local(lx, ly, lz)
+                elif idx == AIR_ID:
+                    out.set_index_local(lx, ly, lz, AIR_ID)
+                elif idx == STRUCTURE_VOID_ID:
+                    out.set_index_local(lx, ly, lz, STRUCTURE_VOID_ID)
+                else:
+                    out.set_local(lx, ly, lz, pal[idx])
+    return out
+
+
+def _detect_actual_placed_box(before: VoxelVolume, after: VoxelVolume, planned: VoxelVolume) -> BoundingBox | None:
+    """Locate the actual placed structure BoundingBox inside before/after search volumes."""
+    b_arr = before.to_dense_array()
+    a_arr = after.to_dense_array()
+    b_states = [str(bs) for bs in before.palette]
+    a_states = [str(bs) for bs in after.palette]
+    a_ids = [bs.id for bs in after.palette]
+    a_non_air = [not bs.is_air and not bs.is_structure_void for bs in after.palette]
+
+    planned_ids = {bs.id for bs in planned.palette[2:] if not bs.is_air and not bs.is_structure_void}
+    matched_coords: list[tuple[int, int, int]] = []
+    any_changed_coords: list[tuple[int, int, int]] = []
+
+    h, d, w = a_arr.shape
+    for ly in range(h):
+        for lz in range(d):
+            for lx in range(w):
+                ai = int(a_arr[ly, lz, lx])
+                if ai < 2 or not a_non_air[ai]:
+                    continue
+                bi = int(b_arr[ly, lz, lx])
+                if bi >= 0 and a_states[ai] == b_states[bi]:
+                    continue
+                any_changed_coords.append((lx, ly, lz))
+                if a_ids[ai] in planned_ids:
+                    matched_coords.append((lx, ly, lz))
+
+    pts = matched_coords if matched_coords else any_changed_coords
+    if not pts:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    zs = [p[2] for p in pts]
+    ox, oy, oz = after.origin.x, after.origin.y, after.origin.z
+    return BoundingBox(
+        x1=ox + min(xs),
+        y1=oy + min(ys),
+        z1=oz + min(zs),
+        x2=ox + max(xs),
+        y2=oy + max(ys),
+        z2=oz + max(zs),
+    )
+
+
+def _infer_best_rotation(
+    after_eval: VoxelVolume,
+    local_struct_box: BoundingBox,
+    planned: VoxelVolume,
+    default_rotation: Rotation,
+) -> tuple[Rotation, VoxelVolume]:
+    """Find the rotation (NONE/90/180/270) best matching the placed block IDs in local_struct_box."""
+    candidates = [default_rotation] + [r for r in (Rotation.NONE, Rotation.CLOCKWISE_90, Rotation.CLOCKWISE_180, Rotation.COUNTERCLOCKWISE_90) if r != default_rotation]
+    best_rot = default_rotation
+    best_vol = planned.transformed(default_rotation, Mirror.NONE)
+    best_score = -1
+
+    for rot in candidates:
+        cand_vol = planned.transformed(rot, Mirror.NONE)
+        mw = min(local_struct_box.width, cand_vol.width)
+        mh = min(local_struct_box.height, cand_vol.height)
+        md = min(local_struct_box.depth, cand_vol.depth)
+        score = 0
+        for ly in range(mh):
+            for lz in range(md):
+                for lx in range(mw):
+                    ps = cand_vol.get_local(lx, ly, lz)
+                    if ps is None or ps.is_air or ps.is_structure_void:
+                        continue
+                    as_ = after_eval.get_local(local_struct_box.x1 + lx, local_struct_box.y1 + ly, local_struct_box.z1 + lz)
+                    if as_ is not None and as_.id == ps.id:
+                        score += 1
+        if score > best_score:
+            best_score = score
+            best_rot = rot
+            best_vol = cand_vol
+    return best_rot, best_vol
+
+
 def placement_test_in_sandbox(
     adapter: WorldAdapter,
     structure_id: str,
@@ -311,25 +417,79 @@ def placement_test_in_sandbox(
     padding: int = 6,
     dimension: str = "minecraft:overworld",
     custom_palette: dict[str, tuple[int, int, int]] | None = None,
+    placement_mode: str = "structure",
 ) -> dict[str, Any]:
-    """Step 2-3: Ensure chunks -> snapshot TerrainBefore -> /place -> read TerrainAfter -> semantic diff + 6 occlusion modes."""
+    """Step 2-3: Ensure chunks -> snapshot TerrainBefore -> /place (or blocks) -> read TerrainAfter -> auto-track bbox/rotation -> diff + 6 occlusion modes."""
     rot_struct = planned.transformed(rotation, Mirror.NONE)
     ox, oy, oz = origin_world
     struct_box_world = BoundingBox.from_size((ox, oy, oz), rot_struct.width, rot_struct.height, rot_struct.depth)
-    eval_box = struct_box_world.pad(padding)
 
-    adapter.sandbox_ensure_chunks(eval_box, dimension=dimension)
-    before, _ = adapter.read_region(eval_box, dimension=dimension)
-    place_res = adapter.place_structure(structure_id, ox, oy, oz, rotation=rotation.value, dimension=dimension)
-    after, _ = adapter.read_region(eval_box, dimension=dimension)
+    if placement_mode == "blocks":
+        eval_box = struct_box_world.pad(padding)
+        adapter.sandbox_ensure_chunks(eval_box, dimension=dimension)
+        before, _ = adapter.read_region(eval_box, dimension=dimension, include_light=False, include_biomes=False, include_entities=False, heightmaps=False)
+        placed = rot_struct.copy()
+        placed.origin = Vec3i(x=ox, y=oy, z=oz)
+        raw_place = adapter.place_blocks(placed, dimension=dimension, include_air=True)
+        place_res = {**raw_place, "mode": "blocks"}
+        after, _ = adapter.read_region(eval_box, dimension=dimension, include_light=False, include_biomes=False, include_entities=False, heightmaps=False)
+        actual_struct_box = struct_box_world
+        local_struct_box = BoundingBox.from_size((padding, padding, padding), rot_struct.width, rot_struct.height, rot_struct.depth)
+        best_rot = rotation
+        best_planned = rot_struct
+    else:
+        max_h = max(rot_struct.width, rot_struct.depth)
+        pad_xz = min(max_h + padding + 4, 36)
+        pad_y_down = min(max(12, padding + 4), 18)
+        pad_y_up = min(rot_struct.height + padding + 8, 36)
+        # Keep search volume safely bounded <= 1,000,000 voxels
+        while ((2 * pad_xz + 1) ** 2) * (pad_y_down + pad_y_up + 1) > 1_000_000 and pad_xz > max_h + 2:
+            pad_xz -= 2
+        search_box = BoundingBox(
+            x1=ox - pad_xz,
+            y1=oy - pad_y_down,
+            z1=oz - pad_xz,
+            x2=ox + pad_xz,
+            y2=oy + pad_y_up,
+            z2=oz + pad_xz,
+        )
+        adapter.sandbox_ensure_chunks(search_box, dimension=dimension)
+        before_search, _ = adapter.read_region(search_box, dimension=dimension, include_light=False, include_biomes=False, include_entities=False, heightmaps=False)
+        place_res = adapter.place_structure(structure_id, ox, oy, oz, rotation=rotation.value, dimension=dimension)
+        after_search, _ = adapter.read_region(search_box, dimension=dimension, include_light=False, include_biomes=False, include_entities=False, heightmaps=False)
 
-    local_struct_box = BoundingBox.from_size((padding, padding, padding), rot_struct.width, rot_struct.height, rot_struct.depth)
-    labels, label_counts = compute_semantic_voxel_diff(before, after, local_struct_box, planned_structure=rot_struct)
+        detected = _detect_actual_placed_box(before_search, after_search, planned)
+        actual_struct_box = detected if detected is not None else struct_box_world
+        raw_eval = actual_struct_box.pad(padding)
+        eval_box = BoundingBox(
+            x1=max(search_box.x1, raw_eval.x1),
+            y1=max(search_box.y1, raw_eval.y1),
+            z1=max(search_box.z1, raw_eval.z1),
+            x2=min(search_box.x2, raw_eval.x2),
+            y2=min(search_box.y2, raw_eval.y2),
+            z2=min(search_box.z2, raw_eval.z2),
+        )
+        before = _crop_volume(before_search, eval_box)
+        after = _crop_volume(after_search, eval_box)
+        local_struct_box = BoundingBox(
+            x1=actual_struct_box.x1 - eval_box.x1,
+            y1=actual_struct_box.y1 - eval_box.y1,
+            z1=actual_struct_box.z1 - eval_box.z1,
+            x2=actual_struct_box.x2 - eval_box.x1,
+            y2=actual_struct_box.y2 - eval_box.y1,
+            z2=actual_struct_box.z2 - eval_box.z1,
+        )
+        best_rot, best_planned = _infer_best_rotation(after, local_struct_box, planned, rotation)
+
+    labels, label_counts = compute_semantic_voxel_diff(before, after, local_struct_box, planned_structure=best_planned)
     mitigation = render_occlusion_mitigation_suite(after, labels, local_struct_box, out_dir=out_dir, custom_palette=custom_palette)
 
     return {
         "placement_result": place_res,
         "eval_box": eval_box.model_dump(),
+        "actual_structure_box": actual_struct_box.model_dump(),
+        "offset_from_requested": [actual_struct_box.x1 - ox, actual_struct_box.y1 - oy, actual_struct_box.z1 - oz],
+        "inferred_rotation": best_rot.value,
         "semantic_counts": label_counts,
         **mitigation,
     }

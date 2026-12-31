@@ -28,7 +28,7 @@ from mcbuilder_engine.blueprint.model import (
 )
 from mcbuilder_engine.environment.analysis import inspect_biomes_at_y, inspect_lighting
 from mcbuilder_engine.materials.catalog import MaterialCatalog
-from mcbuilder_engine.placement.evaluator import compute_semantic_voxel_diff, evaluate_placement_dry_run, render_occlusion_mitigation_suite
+from mcbuilder_engine.placement.evaluator import compute_semantic_voxel_diff, evaluate_placement_dry_run, placement_test_in_sandbox, render_occlusion_mitigation_suite
 from mcbuilder_engine.sandbox.mock_adapter import save_registry_cache
 from mcbuilder_engine.sandbox.server_manager import SandboxServerManager
 from mcbuilder_engine.terrain.analysis import analyze_terrain_summary
@@ -199,9 +199,22 @@ def test_live_minecraft_26_2_e2e(tmp_path: Path):
         if loc_s["ok"]:
             assert isinstance(loc_s.get("coordinates"), list) and len(loc_s["coordinates"]) == 3
 
-        ps_res = adapter.place_structure("ashen:watchtower", 16, target_y, 16)
-        print(f"[LIVE MC 26.2] /place structure result={ps_res}")
-        assert ps_res["ok"] is True
+        live_pt = placement_test_in_sandbox(
+            adapter,
+            "ashen:watchtower",
+            planned_vol,
+            (16, target_y, 16),
+            REPO_ROOT / ".runtime" / "e2e_artifacts" / "live_placement_tool",
+        )
+        print(
+            f"[LIVE MC 26.2] placement_test_in_sandbox ok={live_pt['placement_result']['ok']} "
+            f"actual_box={live_pt['actual_structure_box']} offset={live_pt['offset_from_requested']} "
+            f"rot={live_pt['inferred_rotation']} semantic={live_pt['semantic_counts']} "
+            f"verified={live_pt['site_visually_verified']}"
+        )
+        assert live_pt["placement_result"]["ok"] is True
+        assert live_pt["semantic_counts"]["STRUCTURE_INTACT"] > 100
+        assert live_pt["site_visually_verified"] is True
 
         # Verify live rollback: restore `before` snapshot and confirm read-back matches
         rollback_res = adapter.place_blocks(before, include_air=True)

@@ -330,8 +330,16 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         return await service.run_tracked("placement_evaluate_dry_run", _run)
 
     @mcp.tool(annotations=MUT)
-    async def placement_test_in_sandbox(blueprint_id: str, structure_id: str, x: int, y: int, z: int, rotation: str = "NONE") -> dict[str, Any]:
-        """Step 2-3 Sandbox placement + 5-label semantic diff + 6 terrain-occlusion mitigation views."""
+    async def placement_test_in_sandbox(
+        blueprint_id: str,
+        structure_id: str,
+        x: int,
+        y: int,
+        z: int,
+        rotation: str = "NONE",
+        placement_mode: str = "structure",
+    ) -> dict[str, Any]:
+        """Step 2-3 Sandbox placement + auto-tracked bounds/rotation + 5-label semantic diff + 6 occlusion views."""
         def _run() -> dict[str, Any]:
             vol = service.get_blueprint_volume(blueprint_id)
             res = run_placement_test_in_sandbox(
@@ -342,6 +350,7 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
                 service.artifacts_dir / f"placement_{blueprint_id}",
                 Rotation(rotation),
                 custom_palette=service.texture_palette,
+                placement_mode=placement_mode,
             )
             for a in res["artifacts"]:
                 a["url"] = _artifact_url(service.artifacts_dir, a["path"])
