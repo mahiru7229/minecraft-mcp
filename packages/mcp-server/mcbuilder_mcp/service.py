@@ -1,0 +1,213 @@
+"""Shared stateful orchestrator backing MCP tools, persistent daemon, CLI, and EventBus."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from mcbuilder_core.coords import BoundingBox, Rotation
+from mcbuilder_core.event_bus import EventBus
+from mcbuilder_core.models import (
+    DualOutput,
+    OperationEvent,
+    OperationStatus,
+    Provenance,
+    VerificationState,
+    WorldAdapter,
+)
+from mcbuilder_core.security import resolve_allowed_path
+from mcbuilder_core.voxel import VoxelVolume
+from mcbuilder_engine.blueprint.compiler import compile_datapack, decompile_nbt_to_mbp
+from mcbuilder_engine.blueprint.drawings import generate_drawing_set
+from mcbuilder_engine.blueprint.jigsaw import test_jigsaw_four_rotations, validate_jigsaw_assembly
+from mcbuilder_engine.blueprint.model import BlueprintMBP, JigsawAssembly
+from mcbuilder_engine.building.ops import build_apply_ops
+from mcbuilder_engine.components.library import build_kernel_registry, inspect_component, validate_component_8_transforms
+from mcbuilder_engine.dependency.graph import BuildDependencyGraph
+from mcbuilder_engine.environment.analysis import inspect_biomes_at_y, inspect_lighting, render_biome_map_png, test_structure_in_biome
+from mcbuilder_engine.history.store import HistoryStore, compute_build_diff
+from mcbuilder_engine.materials.catalog import MaterialCatalog
+from mcbuilder_engine.placement.evaluator import evaluate_placement_dry_run, placement_test_in_sandbox
+from mcbuilder_engine.reference.pipeline import ReferenceBrief, compose_side_by_side_comparison, generate_draft_mbp_from_brief, match_semantic_materials
+from mcbuilder_engine.repair.loop import run_bounded_auto_repair
+from mcbuilder_engine.sandbox.mock_adapter import DEFAULT_BLOCK_REGISTRY, MockWorldAdapter
+from mcbuilder_engine.sandbox.server_manager import SandboxServerManager
+from mcbuilder_engine.spatial.analysis import (
+    check_alignment,
+    check_collision,
+    check_connectivity,
+    detect_symmetry,
+    get_bounding_box,
+    inspect_spatial_relationship,
+    measure_distance,
+    measure_volume,
+)
+from mcbuilder_engine.terrain.analysis import (
+    analyze_terrain_summary,
+    compute_terrain_profile,
+    extract_height_matrix,
+    preview_terrain_modification,
+)
+from mcbuilder_engine.terrain.maps import render_contour_svg, render_heightmap_png, render_profile_png, render_slope_heatmap_png
+from mcbuilder_engine.validation.suite import export_verified_datapack, run_validation_suites
+from mcbuilder_engine.visualization.mesh import export_face_culled_mesh
+from mcbuilder_engine.visualization.occlusion import analyze_occlusion
+from mcbuilder_engine.visualization.renderer3d import CameraSpec, render_exploded_floors, render_volume
+from mcbuilder_engine.visualization.sections import render_cross_section, render_floor_slice_svg
+
+
+class BuilderService:
+    """Single domain coordinator used by daemon, MCP tools, and CLI."""
+
+    def __init__(
+        self,
+        workspace_root: Path,
+        adapter: WorldAdapter | None = None,
+        artifacts_dir: Path | None = None,
+    ) -> None:
+        self.workspace_root = workspace_root.resolve()
+        self.artifacts_dir = (artifacts_dir or (self.workspace_root / ".runtime" / "artifacts")).resolve()
+        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        self.allowed_roots = [self.workspace_root, self.artifacts_dir]
+        self.adapter: WorldAdapter = adapter if adapter is not None else MockWorldAdapter()
+        self.server_manager: SandboxServerManager | None = None
+        self.event_bus = EventBus()
+        self.history = HistoryStore()
+        self.blueprints: dict[str, BlueprintMBP] = {}
+        self.assemblies: dict[str, JigsawAssembly] = {}
+        self.volumes: dict[str, VoxelVolume] = {}
+        self.components = build_kernel_registry()
+        self.active_blueprint_id: str | None = None
+        self.active_camera: dict[str, Any] = {"view": "iso_se", "yaw_deg": 45.0, "pitch_deg": 35.264}
+        self._catalog_cache: MaterialCatalog | None = None
+
+    @property
+    def catalog(self) -> MaterialCatalog:
+        if self._catalog_cache is None:
+            try:
+                reg = self.adapter.registry_query(category="blocks", query="")
+                items = reg.get("items") or DEFAULT_BLOCK_REGISTRY
+            except Exception:
+                items = DEFAULT_BLOCK_REGISTRY
+            self._catalog_cache = MaterialCatalog(items)
+        return self._catalog_cache
+
+    def _artifact_path(self, name: str) -> Path:
+        safe = f"{uuid4().hex[:8]}_{name}"
+        return self.artifacts_dir / safe
+
+    async def emit_event(
+        self,
+        tool: str,
+        status: OperationStatus,
+        op_id: str,
+        summary: str = "",
+        duration_ms: float | None = None,
+        revision_id: str | None = None,
+        verification_state: VerificationState = VerificationState.EXECUTED,
+        diff: dict[str, Any] | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+    ) -> None:
+        await self.event_bus.publish(
+            OperationEvent(
+                operation_id=op_id,
+                tool=tool,
+                status=status,
+                verification_state=verification_state,
+                duration_ms=round(duration_ms, 2) if duration_ms is not None else None,
+                revision_id=revision_id,
+                summary=summary,
+                diff=diff,
+                artifacts=artifacts or [],
+                camera=self.active_camera,
+            )
+        )
+
+    async def run_tracked(self, tool: str, fn: Any, summary: str = "") -> dict[str, Any]:
+        op_id = f"op-{uuid4().hex[:8]}"
+        t0 = time.perf_counter()
+        await self.emit_event(tool, OperationStatus.RUNNING, op_id, summary=summary or f"Starting {tool}")
+        try:
+            chk = await self.event_bus.checkpoint(max_wait_seconds=0.02)
+            if chk == "paused":
+                await self.emit_event(tool, OperationStatus.PAUSED, op_id, summary="Paused at step boundary")
+                return {"paused": True, "operation_id": op_id, "message": "Paused by operator"}
+            result = fn()
+            dur = (time.perf_counter() - t0) * 1000.0
+            rev = result.get("revision_id") if isinstance(result, dict) else None
+            arts = result.get("artifacts", []) if isinstance(result, dict) else []
+            await self.emit_event(tool, OperationStatus.OK, op_id, summary=summary or f"Completed {tool}", duration_ms=dur, revision_id=rev, verification_state=VerificationState.VALIDATED, artifacts=arts)
+            return result
+        except Exception as ex:
+            dur = (time.perf_counter() - t0) * 1000.0
+            await self.emit_event(tool, OperationStatus.ERROR, op_id, summary=str(ex), duration_ms=dur)
+            raise
+
+    def get_blueprint_volume(self, blueprint_id: str) -> VoxelVolume:
+        if blueprint_id in self.volumes:
+            return self.volumes[blueprint_id]
+        if blueprint_id not in self.blueprints:
+            raise KeyError(f"Unknown blueprint: {blueprint_id}")
+        vol = self.blueprints[blueprint_id].compile_volume()
+        self.volumes[blueprint_id] = vol
+        return vol
+
+    def register_blueprint(self, mbp: BlueprintMBP) -> dict[str, Any]:
+        self.blueprints[mbp.id] = mbp
+        vol = mbp.compile_volume()
+        self.volumes[mbp.id] = vol
+        self.active_blueprint_id = mbp.id
+        rev = self.history.create_snapshot(f"{mbp.id}_initial", vol, label=f"Registered {mbp.id}", provenance=mbp.provenance)
+        return {"blueprint_id": mbp.id, "revision_id": rev.revision_id, "summary": vol.count_summary()}
+
+    def snapshot_state(self) -> dict[str, Any]:
+        status = self.adapter.server_status()
+        active_bp = None
+        if self.active_blueprint_id and self.active_blueprint_id in self.blueprints:
+            bp = self.blueprints[self.active_blueprint_id]
+            active_bp = {
+                "id": bp.id,
+                "name": bp.name,
+                "bounds": bp.bounds.model_dump(),
+                "floors": [f.model_dump() for f in bp.floors],
+                "rooms": [r.model_dump() for r in bp.rooms],
+                "jigsaw_count": sum(1 for c in bp.connections if c.kind == "jigsaw"),
+                "provenance": bp.provenance.value,
+            }
+        return {
+            "server": status,
+            "paused": self.event_bus.paused,
+            "follow_ai": self.event_bus.follow_ai,
+            "active_blueprint": active_bp,
+            "blueprints": list(self.blueprints.keys()),
+            "assemblies": list(self.assemblies.keys()),
+            "snapshots": self.history.list_snapshots(),
+            "recent_events": [e.model_dump() for e in self.event_bus.history(50)],
+            "active_camera": self.active_camera,
+        }
+
+    # --- Convenience operations invoked by MCP tools ---
+    def render_views(self, blueprint_id: str, views: list[str] | None = None, foliage_strip: bool = False, terrain_ghost_opacity: float | None = None) -> dict[str, Any]:
+        vol = self.get_blueprint_volume(blueprint_id)
+        view_list = views or ["iso_se", "front", "top"]
+        rev_id = f"rev-{uuid4().hex[:8]}"
+        artifacts: list[dict[str, Any]] = []
+        for v in view_list:
+            out_p = self._artifact_path(f"{blueprint_id}_{v}.png")
+            render_volume(vol, CameraSpec(view=v, foliage_strip=foliage_strip, terrain_ghost_opacity=terrain_ghost_opacity), output_path=out_p)
+            artifacts.append({"artifact_id": out_p.name, "kind": "png", "label": v, "path": str(out_p), "url": f"/api/artifacts/{out_p.name}"})
+        self.active_camera = {"view": view_list[-1], "views": view_list}
+        mbp = self.blueprints.get(blueprint_id)
+        room_boxes = {r.id: BoundingBox(x1=r.bounds["x1"], y1=r.bounds["y1"], z1=r.bounds["z1"], x2=r.bounds["x2"], y2=r.bounds["y2"], z2=r.bounds["z2"]) for r in (mbp.rooms if mbp else [])}
+        occ = analyze_occlusion(vol, views=view_list, regions=room_boxes)
+        return DualOutput(revision_id=rev_id, data={"occlusion": occ}, artifacts=artifacts).model_dump()
+
+    def mesh_for_blueprint(self, blueprint_id: str, max_y: int | None = None) -> dict[str, Any]:
+        vol = self.get_blueprint_volume(blueprint_id)
+        return export_face_culled_mesh(vol, max_y=max_y)
+
+    def safe_path(self, candidate: str) -> Path:
+        return resolve_allowed_path(candidate, self.allowed_roots)
