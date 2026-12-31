@@ -306,29 +306,47 @@ class BuilderService:
         }
 
     # --- Convenience operations invoked by MCP tools ---
-    def render_views(self, blueprint_id: str, views: list[str] | None = None, foliage_strip: bool = False, terrain_ghost_opacity: float | None = None) -> dict[str, Any]:
+    def render_views(
+        self,
+        blueprint_id: str,
+        views: list[str] | None = None,
+        foliage_strip: bool = False,
+        terrain_ghost_opacity: float | None = None,
+        max_y: int | None = None,
+        min_y: int | None = None,
+    ) -> dict[str, Any]:
         vol = self.get_blueprint_volume(blueprint_id)
         view_list = views or ["iso_se", "front", "top"]
+        clip_min: tuple[int, int, int] | None = None
+        clip_max: tuple[int, int, int] | None = None
+        if min_y is not None or max_y is not None:
+            y0 = max(0, min(vol.height - 1, 0 if min_y is None else min_y))
+            y1 = max(y0, min(vol.height - 1, vol.height - 1 if max_y is None else max_y))
+            clip_min = (0, y0, 0)
+            clip_max = (vol.width - 1, y1, vol.depth - 1)
         rev_id = f"rev-{uuid4().hex[:8]}"
         artifacts: list[dict[str, Any]] = []
         for v in view_list:
-            out_p = self._artifact_path(f"{blueprint_id}_{v}.png")
+            suffix = f"_y{clip_min[1]}-{clip_max[1]}" if (clip_min and clip_max) else ""
+            out_p = self._artifact_path(f"{blueprint_id}_{v}{suffix}.png")
             render_volume(
                 vol,
                 CameraSpec(
                     view=v,
                     foliage_strip=foliage_strip,
                     terrain_ghost_opacity=terrain_ghost_opacity,
+                    clip_min=clip_min,
+                    clip_max=clip_max,
                     custom_palette=self.texture_palette,
                 ),
                 output_path=out_p,
             )
             artifacts.append({"artifact_id": out_p.name, "kind": "png", "label": v, "path": str(out_p), "url": f"/api/artifacts/{out_p.name}"})
-        self.active_camera = {"view": view_list[-1], "views": view_list}
+        self.active_camera = {"view": view_list[-1], "views": view_list, "min_y": min_y, "max_y": max_y}
         mbp = self.blueprints.get(blueprint_id)
         room_boxes = {r.id: BoundingBox(x1=r.bounds["x1"], y1=r.bounds["y1"], z1=r.bounds["z1"], x2=r.bounds["x2"], y2=r.bounds["y2"], z2=r.bounds["z2"]) for r in (mbp.rooms if mbp else [])}
-        occ = analyze_occlusion(vol, views=view_list, regions=room_boxes)
-        return DualOutput(revision_id=rev_id, data={"occlusion": occ}, artifacts=artifacts).model_dump()
+        occ = analyze_occlusion(vol, views=view_list, regions=room_boxes, clip_min=clip_min, clip_max=clip_max)
+        return DualOutput(revision_id=rev_id, data={"occlusion": occ, "cutaway": {"min_y": min_y, "max_y": max_y}, "texture_palette_active": self.texture_palette is not None}, artifacts=artifacts).model_dump()
 
     def mesh_for_blueprint(self, blueprint_id: str, max_y: int | None = None) -> dict[str, Any]:
         vol = self.get_blueprint_volume(blueprint_id)

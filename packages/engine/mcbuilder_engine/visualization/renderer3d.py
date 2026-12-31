@@ -238,12 +238,18 @@ def render_volume(volume: VoxelVolume, camera: CameraSpec | None = None, output_
     y0_clip, y1_clip = max(0, y0_clip), min(h - 1, y1_clip)
     z0_clip, z1_clip = max(0, z0_clip), min(d - 1, z1_clip)
 
+    cw = x1_clip - x0_clip + 1
+    ch = y1_clip - y0_clip + 1
+    cd = z1_clip - z0_clip + 1
     if cam.target is not None:
         center = np.array(cam.target, dtype=np.float64)
     else:
-        center = np.array([w / 2.0, h / 2.0, d / 2.0], dtype=np.float64)
+        center = np.array(
+            [(x0_clip + x1_clip + 1) / 2.0, (y0_clip + y1_clip + 1) / 2.0, (z0_clip + z1_clip + 1) / 2.0],
+            dtype=np.float64,
+        )
 
-    diag = math.sqrt(w * w + h * h + d * d)
+    diag = math.sqrt(cw * cw + ch * ch + cd * cd)
     scale = (min(cam.width, cam.height) * 0.72 / max(diag, 1.0)) * cam.zoom
     cx_img = cam.width / 2.0
     cy_img = cam.height / 2.0

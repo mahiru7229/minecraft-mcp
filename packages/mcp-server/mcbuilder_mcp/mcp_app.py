@@ -95,9 +95,19 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         return await service.run_tracked("world_inspect", _run)
 
     @mcp.tool(annotations=RO)
-    async def render_view_set(blueprint_id: str, views: list[str] | None = None, foliage_strip: bool = False, terrain_ghost_opacity: float | None = None) -> dict[str, Any]:
-        """Render multi-angle headless views paired with occlusion coverage JSON."""
-        return await service.run_tracked("render_view_set", lambda: service.render_views(blueprint_id, views, foliage_strip, terrain_ghost_opacity))
+    async def render_view_set(
+        blueprint_id: str,
+        views: list[str] | None = None,
+        foliage_strip: bool = False,
+        terrain_ghost_opacity: float | None = None,
+        max_y: int | None = None,
+        min_y: int | None = None,
+    ) -> dict[str, Any]:
+        """Render multi-angle headless views (with optional max_y/min_y cutaway) paired with occlusion coverage JSON."""
+        return await service.run_tracked(
+            "render_view_set",
+            lambda: service.render_views(blueprint_id, views, foliage_strip, terrain_ghost_opacity, max_y=max_y, min_y=min_y),
+        )
 
     @mcp.tool(annotations=RO)
     async def inspect_cross_section(blueprint_id: str, axis: str = "y", coordinate: int = 1, thickness: int = 1) -> dict[str, Any]:

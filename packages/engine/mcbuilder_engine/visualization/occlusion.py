@@ -34,17 +34,30 @@ def analyze_occlusion(
     volume: VoxelVolume,
     views: list[str] | None = None,
     regions: dict[str, BoundingBox] | None = None,
+    clip_min: tuple[int, int, int] | None = None,
+    clip_max: tuple[int, int, int] | None = None,
 ) -> dict[str, Any]:
     """Compute per-region visible surface coverage across the requested viewpoints."""
     view_list = views or ["iso_se", "iso_nw"]
     visible_union: set[tuple[int, int, int]] = set()
     rendered_views: list[str] = []
     for v in view_list:
-        res = render_volume(volume, CameraSpec(view=v, show_grid=False, show_axes=False, show_bbox=False))
+        res = render_volume(
+            volume,
+            CameraSpec(view=v, show_grid=False, show_axes=False, show_bbox=False, clip_min=clip_min, clip_max=clip_max),
+        )
         visible_union.update(res.visible_voxels)
         rendered_views.append(v)
 
-    overall_surface = _surface_voxels(volume)
+    overall_box = None
+    if clip_min is not None or clip_max is not None:
+        x0, y0, z0 = clip_min or (0, 0, 0)
+        x1, y1, z1 = clip_max or (volume.width - 1, volume.height - 1, volume.depth - 1)
+        overall_box = BoundingBox(
+            x1=max(0, x0), y1=max(0, y0), z1=max(0, z0),
+            x2=min(volume.width - 1, x1), y2=min(volume.height - 1, y1), z2=min(volume.depth - 1, z1),
+        )
+    overall_surface = _surface_voxels(volume, overall_box)
     overall_pct = (len(overall_surface & visible_union) / len(overall_surface) * 100.0) if overall_surface else 100.0
 
     region_stats: dict[str, Any] = {}
