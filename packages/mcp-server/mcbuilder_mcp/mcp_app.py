@@ -20,7 +20,7 @@ from mcbuilder_engine.components.library import inspect_component
 from mcbuilder_engine.dependency.graph import BuildDependencyGraph
 from mcbuilder_engine.environment.analysis import inspect_biomes_at_y, inspect_lighting, render_biome_map_png, test_structure_in_biome
 from mcbuilder_engine.history.store import compute_build_diff
-from mcbuilder_engine.placement.evaluator import evaluate_placement_dry_run, placement_test_in_sandbox
+from mcbuilder_engine.placement.evaluator import evaluate_placement_dry_run, placement_test_in_sandbox as run_placement_test_in_sandbox
 from mcbuilder_engine.reference.pipeline import ReferenceBrief, compose_side_by_side_comparison, generate_draft_mbp_from_brief, match_semantic_materials
 from mcbuilder_engine.repair.loop import run_bounded_auto_repair
 from mcbuilder_engine.spatial.analysis import check_connectivity, detect_symmetry, inspect_spatial_relationship, measure_distance, measure_volume
@@ -34,6 +34,15 @@ from mcbuilder_mcp.service import BuilderService
 RO = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 RW = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
 MUT = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
+
+
+def _artifact_url(artifacts_dir: Path, artifact_path: str | Path) -> str:
+    p = Path(artifact_path)
+    try:
+        rel = p.resolve().relative_to(artifacts_dir.resolve()).as_posix()
+        return f"/api/artifacts/{rel}"
+    except ValueError:
+        return f"/api/artifacts/{p.name}"
 
 
 def create_mcp_server(service: BuilderService) -> MCPServer:
@@ -248,7 +257,7 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
             mbp = service.blueprints[blueprint_id]
             res = generate_drawing_set(mbp, service.artifacts_dir / f"drawings_{blueprint_id}", custom_palette=service.texture_palette)
             for a in res["artifacts"]:
-                a["url"] = f"/api/artifacts/{Path(a['path']).name}"
+                a["url"] = _artifact_url(service.artifacts_dir, a["path"])
             return res
         return await service.run_tracked("blueprint_render_drawings", _run)
 
@@ -315,9 +324,17 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         """Step 2-3 Sandbox placement + 5-label semantic diff + 6 terrain-occlusion mitigation views."""
         def _run() -> dict[str, Any]:
             vol = service.get_blueprint_volume(blueprint_id)
-            res = placement_test_in_sandbox(service.adapter, structure_id, vol, (x, y, z), service.artifacts_dir / f"placement_{blueprint_id}", Rotation(rotation))
+            res = run_placement_test_in_sandbox(
+                service.adapter,
+                structure_id,
+                vol,
+                (x, y, z),
+                service.artifacts_dir / f"placement_{blueprint_id}",
+                Rotation(rotation),
+                custom_palette=service.texture_palette,
+            )
             for a in res["artifacts"]:
-                a["url"] = f"/api/artifacts/{Path(a['path']).name}"
+                a["url"] = _artifact_url(service.artifacts_dir, a["path"])
             return res
         return await service.run_tracked("placement_test_in_sandbox", _run)
 

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+LOGGER = logging.getLogger(__name__)
 
 from mcbuilder_core.coords import BoundingBox, Rotation
 from mcbuilder_core.event_bus import EventBus
@@ -259,7 +262,8 @@ class BuilderService:
             return result
         except Exception as ex:
             dur = (time.perf_counter() - t0) * 1000.0
-            await self.emit_event(tool, OperationStatus.ERROR, op_id, summary=str(ex), duration_ms=dur)
+            LOGGER.exception("MCP tool %s failed (%s)", tool, op_id)
+            await self.emit_event(tool, OperationStatus.ERROR, op_id, summary=f"{type(ex).__name__}: {ex}", duration_ms=dur)
             raise
 
     def get_blueprint_volume(self, blueprint_id: str) -> VoxelVolume:
@@ -353,4 +357,7 @@ class BuilderService:
         return export_face_culled_mesh(vol, max_y=max_y, custom_palette=self.texture_palette)
 
     def safe_path(self, candidate: str) -> Path:
-        return resolve_allowed_path(candidate, self.allowed_roots)
+        p = Path(candidate)
+        if not p.is_absolute():
+            p = self.workspace_root / p
+        return resolve_allowed_path(p, self.allowed_roots)

@@ -194,6 +194,7 @@ def render_occlusion_mitigation_suite(
     structure_box_local: BoundingBox,
     out_dir: Path,
     occlusion_threshold_pct: float = 15.0,
+    custom_palette: dict[str, tuple[int, int, int]] | None = None,
 ) -> dict[str, Any]:
     """Run all 6 read-only terrain-occlusion mitigation views & evaluate site_visually_verified gate."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -202,7 +203,7 @@ def render_occlusion_mitigation_suite(
     # 1. Standard view to measure raw terrain occlusion ratio
     raw_res = render_volume(
         after_volume,
-        CameraSpec(view="iso_se", semantic_labels=semantic_labels, width=640, height=480),
+        CameraSpec(view="iso_se", semantic_labels=semantic_labels, width=640, height=480, custom_palette=custom_palette),
         output_path=out_dir / "placement_raw_iso.png",
     )
     total_rays = max(1, raw_res.terrain_occluded_rays + raw_res.structure_hit_rays)
@@ -221,6 +222,7 @@ def render_occlusion_mitigation_suite(
             terrain_ghost_opacity=0.20,
             width=640,
             height=480,
+            custom_palette=custom_palette,
         ),
         output_path=out_dir / "placement_ghost_xray.png",
     )
@@ -235,6 +237,7 @@ def render_occlusion_mitigation_suite(
             front_terrain_clip=True,
             width=640,
             height=480,
+            custom_palette=custom_palette,
         ),
         output_path=out_dir / "placement_front_clip.png",
     )
@@ -252,6 +255,7 @@ def render_occlusion_mitigation_suite(
             highlight_boxes=[(structure_box_local, (56, 189, 248))],
             width=640,
             height=480,
+            custom_palette=custom_palette,
         ),
         output_path=out_dir / "placement_diorama.png",
     )
@@ -264,10 +268,10 @@ def render_occlusion_mitigation_suite(
     y_entr = min(after_volume.height - 1, structure_box_local.y1 + 1)
 
     for label, cam in [
-        ("interface_section_x", CameraSpec(view="right", semantic_labels=semantic_labels, clip_min=(mid_x, 0, 0), clip_max=(mid_x, after_volume.height - 1, after_volume.depth - 1))),
-        ("interface_section_z", CameraSpec(view="front", semantic_labels=semantic_labels, clip_min=(0, 0, mid_z), clip_max=(after_volume.width - 1, after_volume.height - 1, mid_z))),
-        ("interface_y_foundation", CameraSpec(view="top", semantic_labels=semantic_labels, clip_min=(0, y_found, 0), clip_max=(after_volume.width - 1, y_found, after_volume.depth - 1))),
-        ("interface_y_entrance", CameraSpec(view="top", semantic_labels=semantic_labels, clip_min=(0, y_entr, 0), clip_max=(after_volume.width - 1, y_entr, after_volume.depth - 1))),
+        ("interface_section_x", CameraSpec(view="right", semantic_labels=semantic_labels, clip_min=(mid_x, 0, 0), clip_max=(mid_x, after_volume.height - 1, after_volume.depth - 1), custom_palette=custom_palette)),
+        ("interface_section_z", CameraSpec(view="front", semantic_labels=semantic_labels, clip_min=(0, 0, mid_z), clip_max=(after_volume.width - 1, after_volume.height - 1, mid_z), custom_palette=custom_palette)),
+        ("interface_y_foundation", CameraSpec(view="top", semantic_labels=semantic_labels, clip_min=(0, y_found, 0), clip_max=(after_volume.width - 1, y_found, after_volume.depth - 1), custom_palette=custom_palette)),
+        ("interface_y_entrance", CameraSpec(view="top", semantic_labels=semantic_labels, clip_min=(0, y_entr, 0), clip_max=(after_volume.width - 1, y_entr, after_volume.depth - 1), custom_palette=custom_palette)),
     ]:
         p = out_dir / f"placement_{label}.png"
         render_volume(after_volume, cam, output_path=p)
@@ -306,6 +310,7 @@ def placement_test_in_sandbox(
     rotation: Rotation = Rotation.NONE,
     padding: int = 6,
     dimension: str = "minecraft:overworld",
+    custom_palette: dict[str, tuple[int, int, int]] | None = None,
 ) -> dict[str, Any]:
     """Step 2-3: Ensure chunks -> snapshot TerrainBefore -> /place -> read TerrainAfter -> semantic diff + 6 occlusion modes."""
     rot_struct = planned.transformed(rotation, Mirror.NONE)
@@ -320,7 +325,7 @@ def placement_test_in_sandbox(
 
     local_struct_box = BoundingBox.from_size((padding, padding, padding), rot_struct.width, rot_struct.height, rot_struct.depth)
     labels, label_counts = compute_semantic_voxel_diff(before, after, local_struct_box, planned_structure=rot_struct)
-    mitigation = render_occlusion_mitigation_suite(after, labels, local_struct_box, out_dir=out_dir)
+    mitigation = render_occlusion_mitigation_suite(after, labels, local_struct_box, out_dir=out_dir, custom_palette=custom_palette)
 
     return {
         "placement_result": place_res,
