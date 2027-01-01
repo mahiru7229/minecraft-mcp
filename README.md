@@ -1,12 +1,12 @@
-# Minecraft 26.2+ Datapack Builder MCP Platform
+# Minecraft 26.2–26.4.1 Datapack Builder MCP Platform
 
-Clean-room, client-free, AI-native platform for designing, compiling, inspecting, testing, and verifying **Minecraft Java `26.2`** Structure/Jigsaw Datapacks.
+Clean-room, client-free, AI-native platform for designing, compiling, inspecting, testing, and verifying **Minecraft Java `26.2`–`26.4.1`** Structure/Jigsaw Datapacks (live-verified on `26.2` and `26.4.1`; profile-configured for `26.3` and `26.4`).
 
 ## Clean-Room Boundary
 
 - This repository contains **zero** Mojang source code, server JARs, vanilla `.nbt` structures, or Mojang textures.
 - Default headless renders use an internal synthetic material color palette. Optional local texture archive loading requires an explicit user-supplied path inside configured allowed roots.
-- `SandboxServerManager` downloads Fabric server launcher (`2.0.1`) and Fabric API (`0.161.2+26.2`) into gitignored `.runtime/sandbox/` strictly at runtime.
+- `SandboxServerManager` downloads Fabric server launcher (`2.0.1`) and the matching Fabric API (`0.161.2+26.2` for `26.2`, `0.170.1+26.4.1` for `26.4.1`) into gitignored `.runtime/sandbox/mc-<version>/` strictly at runtime.
 
 ## Quickstart
 
@@ -17,7 +17,7 @@ uv sync --extra dev
 uv run pytest -v -m "not live_mc"
 ```
 
-### 2. Build Fabric `26.2` Dedicated Server Bridge
+### 2. Build Fabric `26.2–26.4.1` Dedicated Server Bridge
 
 Requires OpenJDK 25 and Gradle `9.9.4`:
 
@@ -25,9 +25,9 @@ Requires OpenJDK 25 and Gradle `9.9.4`:
 gradle -p packages\fabric-bridge build --no-daemon
 ```
 
-Output jar: `packages/fabric-bridge/build/libs/mcbuilder-bridge-0.1.0.jar`.
+Output jar: `packages/fabric-bridge/build/libs/mcbuilder-bridge-0.1.0.jar` (`minecraft: >=26.2 <=26.4.1`).
 
-### 3. Run Live Headless Minecraft `26.2` E2E Test
+### 3. Run Live Headless Minecraft `26.2` & `26.4.1` E2E Tests
 
 ```powershell
 uv run pytest tests/e2e/test_live_mc262.py -m live_mc -s -v
@@ -45,7 +45,8 @@ uv run mcbuilder mcp `
   --artifacts-dir <path-to-artifacts-dir> `
   --sandbox-dir <path-to-sandbox-dir> `
   --java <path-to-java-25-executable> `
-  --texture-jar <path-to-minecraft-26.2-client.jar>
+  --mc-version 26.4.1 `
+  --texture-jar <path-to-minecraft-client-jar-or-version-dir>
 
 # Optional decoupled Local Web CAD Studio
 npm --prefix packages\workspace-ui install
@@ -53,8 +54,10 @@ npm --prefix packages\workspace-ui run build
 npm --prefix packages\workspace-ui run dev
 ```
 
-Runtime flags also accept environment variables: `MCBUILDER_JAVA`, `MCBUILDER_SANDBOX_DIR`, `MCBUILDER_BRIDGE_JAR`, `MCBUILDER_ARTIFACTS_DIR`, and `MCBUILDER_TEXTURE_JAR`.
-In `mcp` mode, startup uses `MockWorldAdapter` immediately (loading `<sandbox_dir>/registry_cache_26.2.json` when available) and the `sandbox_lifecycle` tool starts/restarts/stops the live Fabric `26.2` JVM on demand with automatic `atexit` cleanup.
+Runtime flags also accept environment variables: `MCBUILDER_JAVA`, `MCBUILDER_SANDBOX_DIR`, `MCBUILDER_BRIDGE_JAR`, `MCBUILDER_ARTIFACTS_DIR`, `MCBUILDER_TEXTURE_JAR`, and `MCBUILDER_MC_VERSION`.
+`--texture-jar` accepts either a `.jar` file or a version directory containing `<version>.jar` and auto-detects `mc_version` from `version.json` when `--mc-version` is omitted.
+In `mcp` mode, startup uses `MockWorldAdapter` immediately (loading `<sandbox_dir>/registry_cache_<mc_version>.json` when available) and the `sandbox_lifecycle` tool starts/restarts/stops (and switches `mc_version` across `26.2`–`26.4.1`) on the live Fabric JVM on demand with automatic `atexit` cleanup.
+`compile_datapack` emits `Name`/`Properties` structure `.nbt` palettes for `26.2` (`DV 4903`, `pack_format 107.1`) and lowercase `id`/`properties` palettes for `26.3`–`26.4.1` (`DV >= 5023`, `pack_format 121.0`/`129.0`); `read_structure_nbt` reads both schemas.
 `render_view_set` accepts optional `max_y` / `min_y` parameters for cutaway roof/interior inspection.
 
 ## Documentation Index
