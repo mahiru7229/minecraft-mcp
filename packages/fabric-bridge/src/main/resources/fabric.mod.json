@@ -3,7 +3,7 @@
   "id": "mcbuilder_bridge",
   "version": "${version}",
   "name": "MC Builder Bridge",
-  "description": "Clean-room server-side JSON-RPC bridge for headless Minecraft 26.2 Datapack Builder MCP.",
+  "description": "Clean-room server-side JSON-RPC bridge for headless Minecraft 26.2-26.4.1 Datapack Builder MCP.",
   "environment": "server",
   "entrypoints": {
     "server": [
@@ -12,7 +12,7 @@
   },
   "depends": {
     "fabricloader": ">=0.20.0",
-    "minecraft": "~26.2",
+    "minecraft": ">=26.2 <=26.4.1",
     "java": ">=25",
     "fabric-api": "*"
   }
