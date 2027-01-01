@@ -1,7 +1,7 @@
-"""Self-managed headless Fabric 26.2 Dedicated Server lifecycle manager.
+"""Self-managed headless Fabric 26.2-26.4.1 Dedicated Server lifecycle manager.
 
 Downloads Fabric server launcher + Fabric API strictly at runtime into gitignored
-.runtime/sandbox/ so zero Mojang/Fabric JARs are ever committed to the repository.
+.runtime/sandbox/mc-<version>/ so zero Mojang/Fabric JARs are ever committed to the repository.
 """
 
 from __future__ import annotations
@@ -17,6 +17,12 @@ from typing import TextIO
 
 import httpx
 
+from mcbuilder_core.versions import (
+    DEFAULT_MC_VERSION,
+    FABRIC_INSTALLER_VERSION,
+    FABRIC_LOADER_VERSION,
+    get_version_profile,
+)
 from mcbuilder_engine.sandbox.fabric_adapter import FabricWorldAdapter
 
 
@@ -30,21 +36,14 @@ def _pick_free_port(preferred: int) -> int:
             sock.bind(("127.0.0.1", 0))
             return int(sock.getsockname()[1])
 
-MC_VERSION = "26.2"
-FABRIC_LOADER_VERSION = "0.20.1"
-FABRIC_INSTALLER_VERSION = "2.0.1"
-FABRIC_API_VERSION = "0.161.2+26.2"
-
-FABRIC_SERVER_JAR_URL = (
-    f"https://meta.fabricmc.net/v2/versions/loader/{MC_VERSION}/{FABRIC_LOADER_VERSION}/{FABRIC_INSTALLER_VERSION}/server/jar"
-)
-FABRIC_API_JAR_URL = (
-    f"https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/{FABRIC_API_VERSION}/fabric-api-{FABRIC_API_VERSION}.jar"
-)
+MC_VERSION = DEFAULT_MC_VERSION
+FABRIC_API_VERSION = get_version_profile(DEFAULT_MC_VERSION).fabric_api
+FABRIC_SERVER_JAR_URL = get_version_profile(DEFAULT_MC_VERSION).fabric_server_jar_url
+FABRIC_API_JAR_URL = get_version_profile(DEFAULT_MC_VERSION).fabric_api_jar_url
 
 
 class SandboxServerManager:
-    """Manages a single sequential headless Fabric 26.2 test server JVM."""
+    """Manages a single sequential headless Fabric 26.2-26.4.1 test server JVM."""
 
     def __init__(
         self,
@@ -56,8 +55,12 @@ class SandboxServerManager:
         seed: int = 4209,
         level_type: str = "minecraft:normal",
         java_bin: str = "java",
+        mc_version: str = DEFAULT_MC_VERSION,
     ) -> None:
+        self.profile = get_version_profile(mc_version)
+        self.mc_version = self.profile.mc_version
         self.runtime_dir = runtime_dir.resolve()
+        self.server_dir = (self.runtime_dir / f"mc-{self.mc_version}").resolve()
         self.bridge_jar = bridge_jar.resolve()
         self.port = _pick_free_port(port)
         self.mc_port = _pick_free_port(mc_port)
@@ -75,18 +78,23 @@ class SandboxServerManager:
         return self._proc is not None and self._proc.poll() is None
 
     def bootstrap(self, force_download: bool = False) -> None:
-        """Prepare .runtime/sandbox/ with Fabric 26.2 launcher, Fabric API, and our bridge mod."""
-        self.runtime_dir.mkdir(parents=True, exist_ok=True)
-        mods_dir = self.runtime_dir / "mods"
+        """Prepare .runtime/sandbox/mc-<version>/ with Fabric launcher, Fabric API, and bridge mod."""
+        self.server_dir.mkdir(parents=True, exist_ok=True)
+        mods_dir = self.server_dir / "mods"
         mods_dir.mkdir(exist_ok=True)
 
-        launcher_jar = self.runtime_dir / "fabric-server-launch.jar"
+        launcher_jar = self.server_dir / "fabric-server-launch.jar"
         if force_download or not launcher_jar.is_file():
-            self._download(FABRIC_SERVER_JAR_URL, launcher_jar)
+            self._download(self.profile.fabric_server_jar_url, launcher_jar)
 
-        api_jar = mods_dir / f"fabric-api-{FABRIC_API_VERSION}.jar"
+        expected_api_name = f"fabric-api-{self.profile.fabric_api}.jar"
+        for old_api in mods_dir.glob("fabric-api-*.jar"):
+            if old_api.name != expected_api_name:
+                old_api.unlink()
+
+        api_jar = mods_dir / expected_api_name
         if force_download or not api_jar.is_file():
-            self._download(FABRIC_API_JAR_URL, api_jar)
+            self._download(self.profile.fabric_api_jar_url, api_jar)
 
         if not self.bridge_jar.is_file():
             raise FileNotFoundError(f"Built bridge mod jar not found: {self.bridge_jar}")
@@ -94,7 +102,7 @@ class SandboxServerManager:
         if self.bridge_jar.resolve() != dest_bridge.resolve():
             shutil.copy2(self.bridge_jar, dest_bridge)
 
-        (self.runtime_dir / "eula.txt").write_text("eula=true\n", encoding="utf-8")
+        (self.server_dir / "eula.txt").write_text("eula=true\n", encoding="utf-8")
         self._write_server_properties()
 
     def _write_server_properties(self) -> None:
@@ -117,10 +125,10 @@ class SandboxServerManager:
                 "difficulty=normal",
             ]
         ) + "\n"
-        (self.runtime_dir / "server.properties").write_text(props, encoding="utf-8")
+        (self.server_dir / "server.properties").write_text(props, encoding="utf-8")
 
     def install_datapack(self, pack_dir: Path, world_name: str = "world") -> Path:
-        dest_root = self.runtime_dir / world_name / "datapacks"
+        dest_root = self.server_dir / world_name / "datapacks"
         dest_root.mkdir(parents=True, exist_ok=True)
         dest = dest_root / pack_dir.name
         if dest.exists():
@@ -137,7 +145,7 @@ class SandboxServerManager:
         env["MCBUILDER_BRIDGE_TOKEN"] = self.token
         env["MCBUILDER_ALLOW_CHUNK_GEN"] = "true"
 
-        log_path = self.runtime_dir / "server-stdout.log"
+        log_path = self.server_dir / "server-stdout.log"
         if self._log_file is not None:
             try:
                 self._log_file.close()
@@ -146,7 +154,7 @@ class SandboxServerManager:
         self._log_file = open(log_path, "w", encoding="utf-8")
         self._proc = subprocess.Popen(
             [self.java_bin, f"-Xmx{self.memory}", "-jar", "fabric-server-launch.jar", "nogui"],
-            cwd=str(self.runtime_dir),
+            cwd=str(self.server_dir),
             env=env,
             stdin=subprocess.PIPE,
             stdout=self._log_file,
@@ -158,7 +166,7 @@ class SandboxServerManager:
         while time.monotonic() < deadline:
             if not self.is_running:
                 log_tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
-                raise RuntimeError(f"Fabric 26.2 server exited prematurely:\n{log_tail}")
+                raise RuntimeError(f"Fabric {self.mc_version} server exited prematurely:\n{log_tail}")
             try:
                 res = self.adapter.health()
                 if res.get("ok"):
@@ -167,7 +175,7 @@ class SandboxServerManager:
                 time.sleep(1.5)
         self.stop()
         log_tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
-        raise TimeoutError(f"Fabric 26.2 bridge did not become healthy within {wait_seconds}s:\n{log_tail}")
+        raise TimeoutError(f"Fabric {self.mc_version} bridge did not become healthy within {wait_seconds}s:\n{log_tail}")
 
     def stop(self, timeout: int = 30) -> None:
         if self._proc is not None:
@@ -201,7 +209,7 @@ class SandboxServerManager:
         if level_type is not None:
             self.level_type = level_type
         if wipe_world:
-            wdir = self.runtime_dir / "world"
+            wdir = self.server_dir / "world"
             if wdir.exists():
                 shutil.rmtree(wdir)
         for dp in datapack_paths or []:

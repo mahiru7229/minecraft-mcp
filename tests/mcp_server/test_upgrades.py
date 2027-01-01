@@ -124,3 +124,76 @@ async def test_sandbox_lifecycle_tool_status_and_stop(tmp_path: Path):
     assert st["running"] is False and st["adapter"] == "mock"
     stopped = svc.sandbox_lifecycle("stop")
     assert stopped["running"] is False and stopped["adapter"] == "mock"
+
+
+def test_multi_version_service_auto_detect_from_jar_dir_and_compile(tmp_path: Path):
+    import json
+    import nbtlib
+    from mcbuilder_engine.blueprint.compiler import compile_datapack
+    from mcbuilder_engine.blueprint.model import JigsawAssembly, PoolElementSpec, StructureGenSpec, StructureSetSpec, TemplatePoolSpec
+
+    ver_dir = tmp_path / "26.4.1"
+    ver_dir.mkdir()
+    jar = _make_synthetic_client_jar(ver_dir / "26.4.1.jar")
+    with zipfile.ZipFile(jar, "a") as zf:
+        zf.writestr(
+            "version.json",
+            json.dumps(
+                {
+                    "id": "26.4.1",
+                    "world_version": 5141,
+                    "pack_version": {"data_major": 129, "data_minor": 0},
+                }
+            ),
+        )
+
+    svc = BuilderService(
+        workspace_root=tmp_path / "ws",
+        artifacts_dir=tmp_path / "art",
+        sandbox_dir=tmp_path / "sb",
+        texture_jar=ver_dir,
+    )
+    assert svc.mc_version == "26.4.1"
+    assert svc.registry_cache_path.name == "registry_cache_26.4.1.json"
+    status = svc.adapter.server_status()
+    assert status["mc_version"] == "26.4.1"
+    assert status["data_version"] == 5141
+    assert status["pack_format"] == "129.0"
+
+    mbp = BlueprintMBP(
+        id="ver_hut",
+        bounds=BoundsSpec(width=3, height=3, depth=3),
+        primitives=[PrimitiveSpec(op="fill", x1=0, y1=0, z1=0, x2=2, y2=0, z2=2, block="minecraft:stone_bricks")],
+    )
+    asm = JigsawAssembly(
+        namespace="demo",
+        structure_id="ver_hut",
+        pools=[TemplatePoolSpec(id="demo:ver_hut", elements=[PoolElementSpec(piece_id="ver_hut", weight=1)])],
+        structure=StructureGenSpec(start_pool="demo:ver_hut"),
+        structure_set=StructureSetSpec(spacing=16, separation=6, salt=12345),
+    )
+    pack_dir = tmp_path / "pack_2641"
+    compile_datapack(asm, {"ver_hut": mbp}, pack_dir, mc_version="26.4.1")
+    mcmeta = json.loads((pack_dir / "pack.mcmeta").read_text(encoding="utf-8"))
+    assert mcmeta["pack"]["min_format"] == [129, 0]
+    assert mcmeta["pack"]["max_format"] == [129, 0]
+    nbt_doc = nbtlib.load(pack_dir / "data" / "demo" / "structure" / "ver_hut.nbt", gzipped=True)
+    assert int(nbt_doc["DataVersion"]) == 5141
+
+
+def test_sandbox_server_manager_isolates_per_version_dir_and_urls(tmp_path: Path):
+    import pytest
+    from mcbuilder_engine.sandbox.server_manager import SandboxServerManager
+
+    bridge_jar = tmp_path / "mcbuilder-bridge-0.1.0.jar"
+    bridge_jar.write_bytes(b"jar")
+
+    mgr262 = SandboxServerManager(tmp_path / "sb", bridge_jar, mc_version="26.2")
+    mgr2641 = SandboxServerManager(tmp_path / "sb", bridge_jar, mc_version="26.4.1")
+    assert mgr262.server_dir == (tmp_path / "sb" / "mc-26.2").resolve()
+    assert mgr2641.server_dir == (tmp_path / "sb" / "mc-26.4.1").resolve()
+    assert "0.161.2+26.2" in mgr262.profile.fabric_api_jar_url
+    assert "0.170.1+26.4.1" in mgr2641.profile.fabric_api_jar_url
+
+    with pytest.raises(ValueError, match="Unsupported Minecraft version"):
+        SandboxServerManager(tmp_path / "sb", bridge_jar, mc_version="1.20.1")

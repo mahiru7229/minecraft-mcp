@@ -27,7 +27,7 @@ def create_daemon_app(service: BuilderService) -> FastAPI:
         async with mcp.session_manager.run():
             yield
 
-    app = FastAPI(title="MC 26.2 Datapack Builder Daemon", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="MC 26.2-26.4.1 Datapack Builder Daemon", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],

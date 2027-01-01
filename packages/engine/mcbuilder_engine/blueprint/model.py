@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from mcbuilder_core.block_state import BlockState
 from mcbuilder_core.coords import Facing
 from mcbuilder_core.models import Provenance
+from mcbuilder_core.versions import DEFAULT_MC_VERSION
 from mcbuilder_core.voxel import BlockEntityRecord, EntityRecord, VoxelCellKind, VoxelVolume
 
 
@@ -90,7 +91,7 @@ class BlueprintMBP(BaseModel):
     schema_version: str = "1.0.0"
     id: str
     name: str = ""
-    mc_target: str = "26.2"
+    mc_target: str = DEFAULT_MC_VERSION
     provenance: Provenance = Provenance.BLUEPRINT_PLANNED
     origin: OriginSpec = Field(default_factory=OriginSpec)
     bounds: BoundsSpec

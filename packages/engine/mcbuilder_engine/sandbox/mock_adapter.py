@@ -8,6 +8,7 @@ from typing import Any
 
 from mcbuilder_core.block_state import BlockState
 from mcbuilder_core.coords import BoundingBox, Mirror, Rotation
+from mcbuilder_core.versions import DEFAULT_MC_VERSION, SUPPORTED_MC_VERSIONS, get_version_profile
 from mcbuilder_core.voxel import AIR_ID, BlockEntityRecord, EntityRecord, UNLOADED_ID, VoxelCellKind, VoxelVolume
 
 # Clean-room synthetic registry fixture representing key Minecraft 26.2 blocks & biomes
@@ -81,14 +82,19 @@ def save_registry_cache(
     cache_path: Path,
     blocks: list[dict[str, Any]],
     biomes: list[str],
-    mc_version: str = "26.2",
-    pack_format: str = "107.1",
+    mc_version: str = DEFAULT_MC_VERSION,
+    pack_format: str | None = None,
+    data_version: int | None = None,
 ) -> Path:
     """Persist live server registry snapshot to a gitignored JSON cache file."""
+    prof = SUPPORTED_MC_VERSIONS.get(mc_version)
+    eff_fmt = pack_format if pack_format is not None else (prof.pack_format if prof else "129.0")
+    eff_dv = data_version if data_version is not None else (prof.data_version if prof else 5141)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "mc_version": mc_version,
-        "pack_format": pack_format,
+        "pack_format": eff_fmt,
+        "data_version": eff_dv,
         "blocks": blocks,
         "biomes": biomes,
     }
@@ -115,20 +121,25 @@ class MockWorldAdapter:
     def __init__(
         self,
         seed: int = 4209,
-        mc_version: str = "26.2",
-        pack_format: str = "107.1",
+        mc_version: str = DEFAULT_MC_VERSION,
+        pack_format: str | None = None,
+        data_version: int | None = None,
         registry_cache_path: Path | None = None,
     ) -> None:
         self.seed = seed
+        prof = SUPPORTED_MC_VERSIONS.get(mc_version)
         self.mc_version = mc_version
-        self.pack_format = pack_format
+        self.pack_format = pack_format if pack_format is not None else (prof.pack_format if prof else "129.0")
+        self.data_version = data_version if data_version is not None else (prof.data_version if prof else 5141)
         self.registry_cache_path = registry_cache_path
         cached = load_registry_cache(registry_cache_path) if registry_cache_path is not None else None
         if cached is not None:
             self._blocks: list[dict[str, Any]] = cached["blocks"]
             self._biomes: list[str] = cached.get("biomes") or DEFAULT_BIOMES
-            self.mc_version = str(cached.get("mc_version", mc_version))
-            self.pack_format = str(cached.get("pack_format", pack_format))
+            self.mc_version = str(cached.get("mc_version", self.mc_version))
+            self.pack_format = str(cached.get("pack_format", self.pack_format))
+            cached_prof = SUPPORTED_MC_VERSIONS.get(self.mc_version)
+            self.data_version = int(cached.get("data_version", cached_prof.data_version if cached_prof else self.data_version))
             self._registry_source = "cache"
         else:
             self._blocks = DEFAULT_BLOCK_REGISTRY
@@ -165,7 +176,7 @@ class MockWorldAdapter:
         return {
             "ok": True,
             "mc_version": self.mc_version,
-            "data_version": 4903,
+            "data_version": self.data_version,
             "pack_format": self.pack_format,
             "java_version": "mock",
             "allow_chunk_gen": True,

@@ -22,6 +22,13 @@ from mcbuilder_core.models import (
     WorldAdapter,
 )
 from mcbuilder_core.security import resolve_allowed_path
+from mcbuilder_core.versions import (
+    DEFAULT_MC_VERSION,
+    detect_version_from_jar,
+    get_version_profile,
+    list_supported_versions,
+    resolve_client_jar_path,
+)
 from mcbuilder_core.voxel import VoxelVolume
 from mcbuilder_engine.blueprint.compiler import compile_datapack, decompile_nbt_to_mbp
 from mcbuilder_engine.blueprint.drawings import generate_drawing_set
@@ -86,6 +93,7 @@ class BuilderService:
         bridge_jar: Path | None = None,
         java_bin: str = "java",
         texture_jar: Path | None = None,
+        mc_version: str | None = None,
     ) -> None:
         self.workspace_root = workspace_root.resolve()
         self.sandbox_dir = (sandbox_dir or (PACKAGE_REPO_ROOT / ".runtime" / "sandbox")).resolve()
@@ -93,11 +101,27 @@ class BuilderService:
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         self.bridge_jar = (bridge_jar or _resolve_default_bridge_jar(self.sandbox_dir)).resolve()
         self.java_bin = java_bin or "java"
-        self.texture_jar = texture_jar.resolve() if texture_jar is not None else None
-        self.registry_cache_path = self.sandbox_dir / "registry_cache_26.2.json"
+        self.texture_jar = resolve_client_jar_path(texture_jar) if texture_jar is not None else None
+        detected_ver = detect_version_from_jar(self.texture_jar) if self.texture_jar is not None else None
+        if mc_version is not None and str(mc_version).strip():
+            self.version_profile = get_version_profile(mc_version)
+        elif detected_ver is not None:
+            try:
+                self.version_profile = get_version_profile(detected_ver)
+            except ValueError:
+                self.version_profile = get_version_profile(DEFAULT_MC_VERSION)
+        else:
+            self.version_profile = get_version_profile(DEFAULT_MC_VERSION)
+        self.mc_version = self.version_profile.mc_version
+        self.registry_cache_path = self.sandbox_dir / f"registry_cache_{self.mc_version}.json"
         self.allowed_roots = [self.workspace_root, self.artifacts_dir, self.sandbox_dir]
         self.adapter: WorldAdapter = (
-            adapter if adapter is not None else MockWorldAdapter(registry_cache_path=self.registry_cache_path)
+            adapter
+            if adapter is not None
+            else MockWorldAdapter(
+                mc_version=self.mc_version,
+                registry_cache_path=self.registry_cache_path,
+            )
         )
         self.server_manager: SandboxServerManager | None = None
         self.event_bus = EventBus()
@@ -120,19 +144,21 @@ class BuilderService:
         return self._texture_palette_cache
 
     def _ensure_server_manager(self, seed: int | None = None, level_type: str | None = None) -> SandboxServerManager:
-        if self.server_manager is None:
+        if self.server_manager is None or self.server_manager.mc_version != self.mc_version:
             self.server_manager = SandboxServerManager(
                 runtime_dir=self.sandbox_dir,
                 bridge_jar=self.bridge_jar,
                 seed=seed if seed is not None else 4209,
                 level_type=level_type or "minecraft:normal",
                 java_bin=self.java_bin,
+                mc_version=self.mc_version,
             )
         return self.server_manager
 
     def _cache_live_registry(self) -> dict[str, Any]:
         blocks_resp = self.adapter.registry_query(category="blocks", query="")
         biomes_resp = self.adapter.registry_query(category="biomes", query="")
+        status = self.adapter.server_status()
         blocks = blocks_resp.get("items") or []
         biomes = biomes_resp.get("items") or []
         if blocks:
@@ -140,8 +166,9 @@ class BuilderService:
                 self.registry_cache_path,
                 blocks=blocks,
                 biomes=biomes,
-                mc_version=str(blocks_resp.get("mc_version", "26.2")),
-                pack_format=str(blocks_resp.get("pack_format", "107.1")),
+                mc_version=str(blocks_resp.get("mc_version", self.mc_version)),
+                pack_format=str(blocks_resp.get("pack_format", self.version_profile.pack_format)),
+                data_version=int(status.get("data_version", self.version_profile.data_version)),
             )
         return {"blocks_cached": len(blocks), "biomes_cached": len(biomes), "cache_path": str(self.registry_cache_path)}
 
@@ -152,8 +179,9 @@ class BuilderService:
         seed: int | None = None,
         level_type: str | None = None,
         wipe_world: bool = False,
+        mc_version: str | None = None,
     ) -> dict[str, Any]:
-        """Manage on-demand headless Fabric 26.2 sandbox JVM lifecycle."""
+        """Manage on-demand headless Fabric 26.2-26.4.1 sandbox JVM lifecycle."""
         act = action.lower().strip()
         if act == "status":
             running = bool(self.server_manager and self.server_manager.is_running)
@@ -161,6 +189,8 @@ class BuilderService:
                 "action": "status",
                 "running": running,
                 "adapter": "fabric" if running else "mock",
+                "mc_version": self.mc_version,
+                "supported_versions": list_supported_versions(),
                 "sandbox_dir": str(self.sandbox_dir),
                 "bridge_jar": str(self.bridge_jar),
                 "java_bin": self.java_bin,
@@ -171,15 +201,41 @@ class BuilderService:
         if act == "stop":
             if self.server_manager is not None:
                 self.server_manager.stop()
-            self.adapter = MockWorldAdapter(registry_cache_path=self.registry_cache_path)
+            self.adapter = MockWorldAdapter(mc_version=self.mc_version, registry_cache_path=self.registry_cache_path)
             self._catalog_cache = None
-            return {"action": "stop", "running": False, "adapter": "mock"}
+            return {"action": "stop", "running": False, "adapter": "mock", "mc_version": self.mc_version}
 
         if act in ("start", "restart"):
+            version_changed = False
+            if mc_version is not None and str(mc_version).strip():
+                target_profile = get_version_profile(mc_version)
+                if target_profile.mc_version != self.mc_version:
+                    if self.server_manager is not None:
+                        self.server_manager.stop()
+                        self.server_manager = None
+                    self.version_profile = target_profile
+                    self.mc_version = target_profile.mc_version
+                    self.registry_cache_path = self.sandbox_dir / f"registry_cache_{self.mc_version}.json"
+                    version_changed = True
             resolved_packs: list[Path] = [self.safe_path(p) for p in (datapack_paths or [])]
             mgr = self._ensure_server_manager(seed=seed, level_type=level_type)
-            if act == "start" and mgr.is_running and not resolved_packs and seed is None and level_type is None and not wipe_world:
-                return {"action": "start", "running": True, "adapter": "fabric", "already_running": True, "server": mgr.adapter.server_status()}
+            if (
+                act == "start"
+                and not version_changed
+                and mgr.is_running
+                and not resolved_packs
+                and seed is None
+                and level_type is None
+                and not wipe_world
+            ):
+                return {
+                    "action": "start",
+                    "running": True,
+                    "adapter": "fabric",
+                    "mc_version": self.mc_version,
+                    "already_running": True,
+                    "server": mgr.adapter.server_status(),
+                }
             mgr.restart(new_seed=seed, level_type=level_type, wipe_world=wipe_world, datapack_paths=resolved_packs)
             self.adapter = mgr.adapter
             self._catalog_cache = None
@@ -188,6 +244,7 @@ class BuilderService:
                 "action": act,
                 "running": True,
                 "adapter": "fabric",
+                "mc_version": self.mc_version,
                 "port": mgr.port,
                 "datapacks_installed": [str(p) for p in resolved_packs],
                 "registry_cache": cache_info,

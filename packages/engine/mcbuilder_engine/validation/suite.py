@@ -11,6 +11,7 @@ import numpy as np
 
 from mcbuilder_core.coords import BoundingBox
 from mcbuilder_core.models import Diagnostic, Severity, VerificationState
+from mcbuilder_core.versions import DEFAULT_MC_VERSION, get_version_profile
 from mcbuilder_core.voxel import STRUCTURE_VOID_ID, VoxelVolume
 from mcbuilder_engine.blueprint.compiler import compile_datapack
 from mcbuilder_engine.blueprint.drawings import generate_drawing_set
@@ -171,20 +172,25 @@ def export_verified_datapack(
     pieces: dict[str, BlueprintMBP],
     export_dir: Path,
     validation_report: dict[str, Any],
-    pack_format: str | int | list[int] = "107.1",
-    data_version: int = 4903,
+    pack_format: str | int | list[int] | None = None,
+    data_version: int | None = None,
     approved: bool = False,
     require_approval: bool = False,
     create_zip: bool = True,
+    mc_version: str = DEFAULT_MC_VERSION,
 ) -> dict[str, Any]:
-    """Export verified 26.2 Datapack alongside validation report and CAD blueprint drawings."""
+    """Export verified 26.2-26.4.1 Datapack alongside validation report and CAD blueprint drawings."""
     if require_approval and not approved:
         raise PermissionError("Export blocked: explicit human approval required when require_approval=True")
     if not validation_report.get("summary", {}).get("passed", False):
         raise ValueError("Export blocked: validation report contains ERROR diagnostics")
 
+    prof = get_version_profile(mc_version)
+    eff_fmt = pack_format if pack_format is not None else prof.pack_format
+    eff_dv = data_version if data_version is not None else prof.data_version
+
     pack_dir = export_dir / f"{assembly.namespace}_{assembly.structure_id}_datapack"
-    compile_res = compile_datapack(assembly, pieces, pack_dir, pack_format=pack_format, data_version=data_version)
+    compile_res = compile_datapack(assembly, pieces, pack_dir, pack_format=eff_fmt, data_version=eff_dv, mc_version=mc_version)
 
     docs_dir = export_dir / "reports"
     docs_dir.mkdir(parents=True, exist_ok=True)
@@ -199,7 +205,7 @@ def export_verified_datapack(
 
     zip_path = None
     if create_zip:
-        zp = export_dir / f"{assembly.namespace}_{assembly.structure_id}_26.2.zip"
+        zp = export_dir / f"{assembly.namespace}_{assembly.structure_id}_{prof.mc_version}.zip"
         with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as zf:
             for file in pack_dir.rglob("*"):
                 if file.is_file():

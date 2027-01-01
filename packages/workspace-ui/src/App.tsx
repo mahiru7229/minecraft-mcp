@@ -287,9 +287,9 @@ export default function App() {
       <header className="h-11 px-3 bg-surface border-b border-border flex items-center justify-between shrink-0">
         <div className="flex items-center gap-3">
           <Box className="w-4 h-4 text-accent" />
-          <span className="font-semibold tracking-tight text-sm">MC 26.2 Datapack Builder Workspace</span>
+          <span className="font-semibold tracking-tight text-sm">MC 26.2-26.4.1 Datapack Builder Workspace</span>
           <span className="px-2 py-0.5 rounded bg-card border border-border font-mono text-[11px] text-muted">
-            MC {state?.server.mc_version ?? '26.2'} | format {state?.server.pack_format ?? '107.1'} | seed={state?.server.seed ?? '—'}
+            MC {state?.server.mc_version ?? '26.4.1'} | format {state?.server.pack_format ?? '129.0'} | seed={state?.server.seed ?? '—'}
           </span>
         </div>
         <div className="flex items-center gap-2">

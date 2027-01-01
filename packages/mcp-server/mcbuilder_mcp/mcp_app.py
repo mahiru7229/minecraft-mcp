@@ -11,6 +11,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from mcbuilder_core.coords import BoundingBox, Rotation, Vec3i
+from mcbuilder_core.versions import get_version_profile
 from mcbuilder_engine.blueprint.compiler import compile_datapack, decompile_nbt_to_mbp
 from mcbuilder_engine.blueprint.drawings import generate_drawing_set
 from mcbuilder_engine.blueprint.jigsaw import test_jigsaw_four_rotations, validate_jigsaw_assembly
@@ -56,8 +57,9 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         seed: int | None = None,
         level_type: str | None = None,
         wipe_world: bool = False,
+        mc_version: str | None = None,
     ) -> dict[str, Any]:
-        """Start, stop, restart, or inspect the on-demand live Fabric 26.2 sandbox JVM."""
+        """Start, stop, restart, or inspect the on-demand live Fabric 26.2-26.4.1 sandbox JVM."""
         return await asyncio.to_thread(
             service.sandbox_lifecycle,
             action=action,
@@ -65,16 +67,17 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
             seed=seed,
             level_type=level_type,
             wipe_world=wipe_world,
+            mc_version=mc_version,
         )
 
     @mcp.tool(annotations=RO)
     async def sandbox_server_status() -> dict[str, Any]:
-        """Return health, MC 26.2 version, pack_format, dimension, and seed."""
+        """Return health, MC 26.2-26.4.1 version, pack_format, dimension, and seed."""
         return await service.run_tracked("sandbox_server_status", lambda: service.adapter.server_status())
 
     @mcp.tool(annotations=RO)
     async def registry_query(category: str = "summary", query: str = "") -> dict[str, Any]:
-        """Query live MC 26.2 blocks, block states, biomes, structures, or summary."""
+        """Query live MC 26.2-26.4.1 blocks, block states, biomes, structures, or summary."""
         return await service.run_tracked("registry_query", lambda: service.adapter.registry_query(category, query))
 
     @mcp.tool(annotations=RW)
@@ -245,7 +248,7 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
 
     @mcp.tool(annotations=RO)
     async def material_search_and_validate(query: str = "", role: str | None = None, palette: dict[str, str] | None = None) -> dict[str, Any]:
-        """Search live 26.2 material catalog and validate palette completeness/existence."""
+        """Search live MC 26.2-26.4.1 material catalog and validate palette completeness/existence."""
         def _run() -> dict[str, Any]:
             out: dict[str, Any] = {"matches": service.catalog.search(query=query, role=role)}
             if palette:
@@ -272,13 +275,21 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         return await service.run_tracked("blueprint_render_drawings", _run)
 
     @mcp.tool(annotations=RW)
-    async def blueprint_compile_nbt(assembly_data: dict[str, Any], out_dir: str) -> dict[str, Any]:
-        """Compile MBP piece(s) and JigsawAssembly into a Minecraft 26.2 Datapack directory."""
+    async def blueprint_compile_nbt(assembly_data: dict[str, Any], out_dir: str, mc_version: str | None = None) -> dict[str, Any]:
+        """Compile MBP piece(s) and JigsawAssembly into a Minecraft 26.2-26.4.1 Datapack directory."""
         def _run() -> dict[str, Any]:
             asm = JigsawAssembly.model_validate(assembly_data)
             safe_out = service.safe_path(out_dir)
             service.assemblies[asm.structure_id] = asm
-            return compile_datapack(asm, service.blueprints, safe_out)
+            prof = get_version_profile(mc_version or service.mc_version)
+            return compile_datapack(
+                asm,
+                service.blueprints,
+                safe_out,
+                pack_format=prof.pack_format,
+                data_version=prof.data_version,
+                mc_version=prof.mc_version,
+            )
         return await service.run_tracked("blueprint_compile_nbt", _run)
 
     @mcp.tool(annotations=RW)
@@ -308,14 +319,31 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         return await service.run_tracked("datapack_validate", lambda: service.adapter.datapack_validate(str(safe)))
 
     @mcp.tool(annotations=RW)
-    async def datapack_export(structure_id: str, export_dir: str, approved: bool = False, require_approval: bool = False) -> dict[str, Any]:
-        """Export verified 26.2 Datapack zip + validation report + CAD blueprint package."""
+    async def datapack_export(
+        structure_id: str,
+        export_dir: str,
+        approved: bool = False,
+        require_approval: bool = False,
+        mc_version: str | None = None,
+    ) -> dict[str, Any]:
+        """Export verified 26.2-26.4.1 Datapack zip + validation report + CAD blueprint package."""
         def _run() -> dict[str, Any]:
             asm = service.assemblies[structure_id]
             safe_dir = service.safe_path(export_dir)
             first_piece = next(iter(service.blueprints.values()))
             report = run_validation_suites(first_piece, service.catalog, revision_id=f"exp-{structure_id}")
-            return export_verified_datapack(asm, service.blueprints, safe_dir, report, approved=approved, require_approval=require_approval)
+            prof = get_version_profile(mc_version or service.mc_version)
+            return export_verified_datapack(
+                asm,
+                service.blueprints,
+                safe_dir,
+                report,
+                pack_format=prof.pack_format,
+                data_version=prof.data_version,
+                approved=approved,
+                require_approval=require_approval,
+                mc_version=prof.mc_version,
+            )
         return await service.run_tracked("datapack_export", _run)
 
     # ---- Placement Evaluation & Occlusion (2 tools) ----
@@ -463,6 +491,15 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         return await service.run_tracked("repair_auto_bounded", _run)
 
     # ---- MCP Resources ----
+    @mcp.resource("mc://registry/summary")
+    def registry_summary_active_res() -> str:
+        return json.dumps(service.adapter.registry_query("summary"), indent=2)
+
+    @mcp.resource("mc://registry/{mc_version}/summary")
+    def registry_summary_versioned_res(mc_version: str) -> str:
+        get_version_profile(mc_version)
+        return json.dumps(service.adapter.registry_query("summary"), indent=2)
+
     @mcp.resource("mc://registry/26.2/summary")
     def registry_summary_res() -> str:
         return json.dumps(service.adapter.registry_query("summary"), indent=2)

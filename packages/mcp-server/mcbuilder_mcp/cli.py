@@ -22,6 +22,7 @@ def _add_runtime_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--bridge-jar", default=os.environ.get("MCBUILDER_BRIDGE_JAR"))
     parser.add_argument("--artifacts-dir", default=os.environ.get("MCBUILDER_ARTIFACTS_DIR"))
     parser.add_argument("--texture-jar", default=os.environ.get("MCBUILDER_TEXTURE_JAR"))
+    parser.add_argument("--mc-version", default=os.environ.get("MCBUILDER_MC_VERSION"))
 
 
 def _build_service(args: argparse.Namespace) -> BuilderService:
@@ -32,13 +33,14 @@ def _build_service(args: argparse.Namespace) -> BuilderService:
         bridge_jar=Path(args.bridge_jar) if args.bridge_jar else None,
         java_bin=args.java,
         texture_jar=Path(args.texture_jar) if args.texture_jar else None,
+        mc_version=args.mc_version,
     )
     atexit.register(svc.shutdown)
     return svc
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="mcbuilder", description="Minecraft 26.2+ Datapack Builder MCP CLI")
+    parser = argparse.ArgumentParser(prog="mcbuilder", description="Minecraft 26.2-26.4.1 Datapack Builder MCP CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_daemon = sub.add_parser("daemon", help="Start persistent local loopback daemon + Workspace Event Bus")
