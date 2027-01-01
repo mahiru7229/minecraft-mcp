@@ -22,18 +22,24 @@ _LOAD_ERR_MARKERS = (
     "couldn't parse",
     "failed to parse",
     "parsing error loading",
+    "parsing error",
     "error loading",
     "unable to load",
     "failed to load function",
+    "failed to load datapacks",
     "unknown registry",
     "not a json",
     "malformedjsonexception",
     "jsonsyntaxexception",
+    "jsonparseexception",
     "missed input",
     "no key ",
 )
 _LOG_LINE_RE = re.compile(r"^\[[^\]]+\]\s+\[[^/]+/(ERROR|WARN)\]:\s*(.*)$")
 _RESOURCE_RE = re.compile(r"([a-z0-9_.\-]+:[a-z0-9_./\-]+|data/[a-z0-9_./\-]+\.json|file/[a-z0-9_./\-]+)")
+_REG_HEADER_RE = re.compile(r"^>\s*Errors in registry\s+([a-z0-9_.\-:]+):")
+_ELEM_HEADER_RE = re.compile(r"^>>\s*Errors in element\s+([a-z0-9_.\-:]+):")
+_PACK_RE = re.compile(r"\bfrom pack\s+(file/[a-z0-9_./\-]+|[a-z0-9_./\-]+)")
 
 
 def parse_datapack_load_errors(log_text: str) -> list[dict[str, Any]]:
@@ -47,11 +53,70 @@ def parse_datapack_load_errors(log_text: str) -> list[dict[str, Any]]:
         if m:
             severity, body = m.group(1), m.group(2).strip()
             low = body.lower()
+            if "registry loading errors" in low:
+                current_registry: str | None = None
+                current_element: str | None = None
+                current_pack: str | None = None
+                current_details: list[str] = []
+                elem_line = i + 1
+
+                def _flush_elem() -> None:
+                    nonlocal current_element, current_pack, current_details
+                    if current_element is not None or current_details:
+                        msg = " | ".join(current_details) if current_details else body
+                        entry: dict[str, Any] = {
+                            "severity": severity,
+                            "file": current_element or current_registry,
+                            "message": msg,
+                            "line": elem_line,
+                        }
+                        if current_registry:
+                            entry["registry"] = current_registry
+                        if current_pack:
+                            entry["pack"] = current_pack
+                        errors.append(entry)
+                    current_element = None
+                    current_pack = None
+                    current_details = []
+
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith("["):
+                    sub = lines[j].strip()
+                    if not sub or sub.startswith("at ") or sub.startswith("... "):
+                        j += 1
+                        continue
+                    reg_m = _REG_HEADER_RE.match(sub)
+                    if reg_m:
+                        _flush_elem()
+                        current_registry = reg_m.group(1)
+                        j += 1
+                        continue
+                    elem_m = _ELEM_HEADER_RE.match(sub)
+                    if elem_m:
+                        _flush_elem()
+                        current_element = elem_m.group(1)
+                        elem_line = j + 1
+                        j += 1
+                        continue
+                    pm = _PACK_RE.search(sub)
+                    if pm and current_pack is None:
+                        current_pack = pm.group(1)
+                    if len(current_details) < 4:
+                        current_details.append(sub)
+                    j += 1
+                _flush_elem()
+                i = j
+                continue
+
             if any(marker in low for marker in _LOAD_ERR_MARKERS):
                 detail_lines = [body]
                 j = i + 1
-                while j < len(lines) and not lines[j].startswith("[") and lines[j].strip():
-                    detail_lines.append(lines[j].strip())
+                while j < len(lines) and not lines[j].startswith("["):
+                    sub = lines[j].strip()
+                    if not sub or sub.startswith("at ") or sub.startswith("... "):
+                        j += 1
+                        continue
+                    detail_lines.append(sub)
                     j += 1
                     if len(detail_lines) >= 4:
                         break
@@ -218,8 +283,16 @@ class SandboxServerManager:
         deadline = time.monotonic() + wait_seconds
         while time.monotonic() < deadline:
             if not self.is_running:
+                load_errors = self.extract_datapack_load_errors()
+                err_summary = ""
+                if load_errors:
+                    formatted = "\n".join(
+                        f"- [{e.get('registry') or 'datapack'}] {e.get('file')}: {e.get('message')}"
+                        for e in load_errors[:20]
+                    )
+                    err_summary = f"\nParsed datapack load errors:\n{formatted}\n"
                 log_tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
-                raise RuntimeError(f"Fabric {self.mc_version} server exited prematurely:\n{log_tail}")
+                raise RuntimeError(f"Fabric {self.mc_version} server exited prematurely:{err_summary}\n{log_tail}")
             try:
                 res = self.adapter.health()
                 if res.get("ok"):

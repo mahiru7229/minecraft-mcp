@@ -274,6 +274,199 @@ def test_live_minecraft_26_4_1_e2e(tmp_path: Path):
     _run_live_mc_e2e(tmp_path, mc_version="26.4.1", bridge_port=18767, mc_port=25577)
 
 
+@pytest.mark.live_mc
+def test_live_mc_26_4_1_veilbound_workflow(tmp_path: Path):
+    """Verify all 5 Veilbound DoD criteria live on headless Fabric 26.4.1."""
+    import json
+    from mcbuilder_mcp.service import BuilderService
+
+    assert BRIDGE_JAR.is_file(), f"Missing built bridge jar: {BRIDGE_JAR}"
+    java_bin = os.environ.get("MCBUILDER_JAVA", "java")
+
+    packs_root = tmp_path / "packs"
+    pack_dim = packs_root / "veilbound_dim"
+    pack_gp = packs_root / "veilbound_gameplay"
+
+    # Pack 1: custom dimension_type + custom dimension (veilbound_test:sky_realm)
+    (pack_dim / "data" / "veilbound_test" / "dimension_type").mkdir(parents=True)
+    (pack_dim / "data" / "veilbound_test" / "dimension").mkdir(parents=True)
+    (pack_dim / "pack.mcmeta").write_text(
+        json.dumps({"pack": {"description": "Veilbound Dim Test", "min_format": [129, 0], "max_format": [129, 0]}}),
+        encoding="utf-8",
+    )
+    dim_type = {
+        "ambient_light": 0.0,
+        "attributes": {
+            "minecraft:visual/cloud_color": "#ccffffff",
+            "minecraft:visual/cloud_height": 192.33,
+            "minecraft:visual/fog_color": "#c0d8ff",
+            "minecraft:visual/sky_color": "#78a7ff",
+            "minecraft:visual/ambient_light_color": "#0a0a0a",
+            "minecraft:visual/has_sky_occluder": True,
+        },
+        "coordinate_scale": 1.0,
+        "has_ceiling": False,
+        "has_ender_dragon_fight": False,
+        "has_skylight": True,
+        "height": 384,
+        "infiniburn": "#minecraft:infiniburn_overworld",
+        "logical_height": 384,
+        "min_y": -64,
+        "monster_spawn_block_light_limit": 0,
+        "monster_spawn_light_level": {"type": "minecraft:uniform", "max_inclusive": 7, "min_inclusive": 0},
+    }
+    (pack_dim / "data" / "veilbound_test" / "dimension_type" / "sky_realm_type.json").write_text(
+        json.dumps(dim_type, indent=2), encoding="utf-8"
+    )
+    dim_def = {
+        "type": "veilbound_test:sky_realm_type",
+        "generator": {
+            "type": "minecraft:flat",
+            "settings": {
+                "biome": "minecraft:ice_caves",
+                "layers": [
+                    {"block": "minecraft:stone", "height": 4},
+                    {"block": "minecraft:packed_ice_bricks", "height": 2},
+                ],
+                "lakes": False,
+                "features": False,
+            },
+        },
+    }
+    (pack_dim / "data" / "veilbound_test" / "dimension" / "sky_realm.json").write_text(
+        json.dumps(dim_def, indent=2), encoding="utf-8"
+    )
+
+    # Pack 2: mcfunction + intentionally broken loot_table JSON codec error
+    (pack_gp / "data" / "veilbound_test" / "function").mkdir(parents=True)
+    (pack_gp / "data" / "veilbound_test" / "loot_table").mkdir(parents=True)
+    (pack_gp / "pack.mcmeta").write_text(
+        json.dumps({"pack": {"description": "Veilbound Gameplay Test", "min_format": [129, 0], "max_format": [129, 0]}}),
+        encoding="utf-8",
+    )
+    (pack_gp / "data" / "veilbound_test" / "function" / "setup_arena.mcfunction").write_text(
+        "\n".join(
+            [
+                "scoreboard objectives add vb_ai dummy",
+                'summon minecraft:villager 2 80 2 {Tags:["vb_trader"],NoAI:1b,active_effects:[{id:"minecraft:glowing",amplifier:0,duration:600}],Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:3},sell:{id:"minecraft:packed_ice_bricks",count:4},maxUses:12}]}}',
+                "scoreboard players set @e[type=minecraft:villager,tag=vb_trader,limit=1] vb_ai 42",
+                'summon minecraft:zombie 5 80 5 {Tags:["vb_mob"],NoAI:1b}',
+            ]
+        ) + "\n",
+        encoding="utf-8",
+    )
+    broken_loot = pack_gp / "data" / "veilbound_test" / "loot_table" / "broken_codec.json"
+    broken_loot.write_text(
+        json.dumps({"type": "minecraft:chest", "pools": "not_a_list"}),
+        encoding="utf-8",
+    )
+
+    svc = BuilderService(
+        workspace_root=tmp_path,
+        artifacts_dir=REPO_ROOT / ".runtime" / "e2e_artifacts" / "veilbound_26_4_1",
+        sandbox_dir=RUNTIME_SANDBOX,
+        bridge_jar=BRIDGE_JAR,
+        java_bin=java_bin,
+        mc_version="26.4.1",
+    )
+    try:
+        # Phase A: intentionally broken JSON codec must abort boot with exact file + codec error
+        with pytest.raises(RuntimeError) as exc_info:
+            svc.sandbox_lifecycle("restart", datapack_paths=["packs"], wipe_world=True)
+        err_text = str(exc_info.value)
+        parsed_errs = svc.server_manager.extract_datapack_load_errors() if svc.server_manager else []
+        print(f"\n[VEILBOUND 26.4.1] Phase A codec load_errors={parsed_errs}")
+        assert "broken_codec" in err_text
+        assert "Not a json array" in err_text
+        assert any(
+            e.get("registry") == "minecraft:loot_table"
+            and e.get("file") == "veilbound_test:broken_codec"
+            and "Not a json array" in e.get("message", "")
+            for e in parsed_errs
+        )
+
+        # Phase B: remove broken file and reboot cleanly with both valid packs
+        broken_loot.unlink()
+        start_res = svc.sandbox_lifecycle("restart", datapack_paths=["packs"], wipe_world=True)
+        print(
+            f"\n[VEILBOUND 26.4.1] Phase B packs={len(start_res['datapacks_installed'])} "
+            f"dims={start_res['server'].get('dimensions')} "
+            f"load_errors={start_res['load_errors']} "
+            f"cache={start_res['registry_cache']}"
+        )
+        assert start_res["running"] is True
+        assert len(start_res["datapacks_installed"]) == 2
+        assert "veilbound_test:sky_realm" in start_res["server"]["dimensions"]
+        assert start_res["load_errors"] == []
+
+        # Custom dimension: ensure chunks, biome inspect + 2D map, cutaway render
+        ens = svc.adapter.sandbox_ensure_chunks(BoundingBox(x1=-16, y1=0, z1=-16, x2=16, y2=0, z2=16), dimension="veilbound_test:sky_realm")
+        assert ens["ok"] is True
+        dim_vol, _ = svc.adapter.read_region(
+            BoundingBox(x1=0, y1=-64, z1=0, x2=12, y2=-54, z2=12),
+            dimension="veilbound_test:sky_realm",
+            include_light=False,
+            include_biomes=True,
+            include_entities=False,
+            heightmaps=False,
+        )
+        b_info = inspect_biomes_at_y(dim_vol, 2)
+        print(f"[VEILBOUND 26.4.1] custom dim biomes={b_info['counts']}")
+        assert "minecraft:ice_caves" in b_info["counts"]
+
+        from mcbuilder_engine.environment.analysis import render_biome_map_png
+        bmap = render_biome_map_png(dim_vol, 2, svc.artifacts_dir / "sky_realm_biome.png")
+        assert bmap.is_file()
+
+        rv = svc.render_views(
+            dimension="veilbound_test:sky_realm",
+            region=[0, -64, 0, 12, -54, 12],
+            min_y=-64,
+            max_y=-58,
+            views=["iso_se"],
+        )
+        assert rv["artifacts"] and Path(rv["artifacts"][0]["path"]).is_file()
+
+        # Gameplay tick simulation & entity inspection (ensure target chunk is loaded first!)
+        ow_ens = svc.adapter.sandbox_ensure_chunks(BoundingBox(x1=-8, y1=0, z1=-8, x2=16, y2=0, z2=16), dimension="minecraft:overworld")
+        assert ow_ens["ok"] is True
+        run_res = svc.adapter.run_commands(["function veilbound_test:setup_arena"], tick_steps=20, dimension="minecraft:overworld")
+        print(f"[VEILBOUND 26.4.1] run_commands={run_res}")
+        ent_res = svc.adapter.inspect_entities(dimension="minecraft:overworld", center=(2.0, 80.0, 2.0), radius=24.0)
+        print(f"[VEILBOUND 26.4.1] entities={ent_res}")
+        assert run_res["ok"] is True
+        assert run_res["ticks_simulated"] == 20
+        assert run_res["tps_avg"] > 0
+        villager = next((e for e in ent_res["entities"] if e["type"] == "minecraft:villager" and "vb_trader" in e["tags"]), None)
+        assert villager is not None, f"Expected tagged villager in {ent_res['entities']}"
+        assert villager["scoreboard"].get("vb_ai") == 42
+        assert len(villager.get("offers", [])) >= 1
+        assert len(villager.get("active_effects", [])) >= 1
+
+        # Expanded 26.4.1 registries
+        summary = svc.adapter.registry_query("summary")
+        print(f"[VEILBOUND 26.4.1] registry summary={summary}")
+        assert summary["entity_count"] > 100
+        assert summary["item_count"] > 1000
+        assert summary["enchantment_count"] >= 35
+        assert summary["loot_table_count"] > 500
+        assert summary["sound_count"] > 1000
+        assert summary["particle_count"] > 80
+
+        ents_q = svc.adapter.registry_query("entities")
+        assert "minecraft:creaking" in ents_q["items"]
+        tags_q = svc.adapter.registry_query("tags", query="in_enchanting_table")
+        assert tags_q["count"] >= 1
+        print(f"[VEILBOUND 26.4.1] tags(in_enchanting_table)={tags_q['items']}")
+        # Verify cache file persisted with expanded categories
+        cache_data = json.loads((RUNTIME_SANDBOX / "registry_cache_26.4.1.json").read_text(encoding="utf-8"))
+        assert len(cache_data.get("entities", [])) > 100
+        assert len(cache_data.get("items", [])) > 1000
+        assert len(cache_data.get("enchantments", [])) >= 35
+    finally:
+        svc.shutdown()
+
+
 def test_size_envelope_benchmarks():
     """Benchmark Small (24^3 dense), Medium (64^3 dense), Large (96^3 sparse) VoxelVolume operations."""
     timings = {}

@@ -214,6 +214,27 @@ def test_extract_datapack_load_errors_parses_codec_and_file_paths():
     assert "veilbound:tick_ai" in joined
     assert "ice_blade" in joined
 
+    registry_loader_log = "\n".join(
+        [
+            "[17:16:42] [Worker-Main-7/ERROR]: Registry loading errors:",
+            "> Errors in registry minecraft:loot_table:",
+            ">> Errors in element veilbound_test:broken_codec:",
+            "java.lang.IllegalStateException: Failed to parse veilbound_test:broken_codec from pack file/veilbound_gameplay",
+            "\tat knot//net.minecraft.resources.RegistryLoadTask$PendingRegistration.loadFromResource(RegistryLoadTask.java:112)",
+            'Caused by: java.lang.IllegalStateException: Not a json array: "not_a_list"',
+            "\tat knot//com.mojang.serialization.DataResult$Error.getOrThrow(DataResult.java:287)",
+            "",
+            "[17:16:42] [main/WARN]: Failed to load datapacks, can't proceed with server load.",
+        ]
+    )
+    reg_errs = parse_datapack_load_errors(registry_loader_log)
+    assert reg_errs
+    first = reg_errs[0]
+    assert first["registry"] == "minecraft:loot_table"
+    assert first["file"] == "veilbound_test:broken_codec"
+    assert first["pack"] == "file/veilbound_gameplay"
+    assert 'Not a json array: "not_a_list"' in first["message"]
+
 
 async def test_multidim_tools_and_new_gameplay_mcp_tools(tmp_path: Path):
     ws = tmp_path / "ws"
