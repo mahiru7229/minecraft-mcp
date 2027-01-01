@@ -11,6 +11,7 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
+import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
@@ -20,7 +21,13 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.packs.PackType;
+import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.trading.Merchant;
+import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.biome.Biome;
@@ -35,16 +42,20 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.scores.Objective;
+import net.minecraft.world.scores.Scoreboard;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -57,12 +68,41 @@ public final class BridgeHandlers {
     private static final int MAX_CHUNK_GEN_COUNT = 256;
     private static final Pattern LOCATE_COORDS_PATTERN = Pattern.compile("\\[\\s*(-?\\d+)\\s*,\\s*(-?\\d+|~)\\s*,\\s*(-?\\d+)\\s*\\]");
 
+    private static final class TickWaiter {
+        int remaining;
+        long lastTickEndNanos;
+        final List<Long> tickDurationsNanos = new ArrayList<>();
+        final CompletableFuture<List<Long>> future = new CompletableFuture<>();
+
+        TickWaiter(int ticks) {
+            this.remaining = ticks;
+            this.lastTickEndNanos = System.nanoTime();
+        }
+    }
+
     private final MinecraftServer server;
     private final boolean allowChunkGen;
+    private final CopyOnWriteArrayList<TickWaiter> tickWaiters = new CopyOnWriteArrayList<>();
 
     public BridgeHandlers(MinecraftServer server, boolean allowChunkGen) {
         this.server = server;
         this.allowChunkGen = allowChunkGen;
+    }
+
+    public void onEndServerTick(MinecraftServer srv) {
+        if (tickWaiters.isEmpty()) return;
+        long now = System.nanoTime();
+        long avgTickNanos = srv.getAverageTickTimeNanos();
+        for (TickWaiter w : tickWaiters) {
+            long wallDelta = Math.max(0L, now - w.lastTickEndNanos);
+            w.lastTickEndNanos = now;
+            w.tickDurationsNanos.add(avgTickNanos > 0 ? avgTickNanos : wallDelta);
+            w.remaining--;
+            if (w.remaining <= 0) {
+                tickWaiters.remove(w);
+                w.future.complete(w.tickDurationsNanos);
+            }
+        }
     }
 
     public JsonObject dispatch(String method, JsonObject params) {
@@ -78,6 +118,8 @@ public final class BridgeHandlers {
             case "world_place_jigsaw" -> onMainThread(() -> handlePlaceJigsaw(params));
             case "world_locate" -> onMainThread(() -> handleLocate(params));
             case "run_command" -> onMainThread(() -> handleRunCommand(params));
+            case "sandbox_run_commands" -> handleRunCommands(params);
+            case "sandbox_inspect_entities" -> onMainThread(() -> handleInspectEntities(params));
             default -> throw new IllegalArgumentException("Unknown RPC method: " + method);
         };
     }
@@ -103,13 +145,18 @@ public final class BridgeHandlers {
         out.addProperty("sea_level", overworld.getSeaLevel());
         out.addProperty("tick_count", server.getTickCount());
         out.addProperty("loaded_blocks", BuiltInRegistries.BLOCK.size());
+        JsonArray dims = new JsonArray();
+        for (ResourceKey<Level> key : server.levelKeys()) {
+            dims.add(key.identifier().toString());
+        }
+        out.add("dimensions", dims);
         return out;
     }
 
     private JsonObject handleRegistryQuery(JsonObject params) {
         String category = getString(params, "category", "summary");
         String query = getString(params, "query", "").toLowerCase(Locale.ROOT);
-        int limit = Math.min(getInt(params, "limit", 2000), 5000);
+        int limit = Math.min(getInt(params, "limit", 2000), 10000);
 
         JsonObject out = new JsonObject();
         out.addProperty("category", category);
@@ -118,11 +165,19 @@ public final class BridgeHandlers {
 
         Registry<Biome> biomeReg = server.registryAccess().lookupOrThrow(Registries.BIOME);
         Registry<?> structReg = server.registryAccess().lookupOrThrow(Registries.STRUCTURE);
+        Registry<?> enchReg = server.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+        var lootOpt = server.reloadableRegistries().lookup().lookup(Registries.LOOT_TABLE);
 
         if ("summary".equals(category)) {
             out.addProperty("block_count", BuiltInRegistries.BLOCK.size());
             out.addProperty("biome_count", biomeReg.size());
             out.addProperty("structure_count", structReg.size());
+            out.addProperty("entity_count", BuiltInRegistries.ENTITY_TYPE.size());
+            out.addProperty("item_count", BuiltInRegistries.ITEM.size());
+            out.addProperty("enchantment_count", enchReg.size());
+            out.addProperty("sound_count", BuiltInRegistries.SOUND_EVENT.size());
+            out.addProperty("particle_count", BuiltInRegistries.PARTICLE_TYPE.size());
+            out.addProperty("loot_table_count", lootOpt.map(l -> (int) l.listElementIds().count()).orElse(0));
             return out;
         }
 
@@ -131,9 +186,7 @@ public final class BridgeHandlers {
             int added = 0;
             for (Identifier id : BuiltInRegistries.BLOCK.keySet()) {
                 String key = id.toString();
-                if (!query.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(query)) {
-                    continue;
-                }
+                if (!query.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(query)) continue;
                 Block block = BuiltInRegistries.BLOCK.getValue(id);
                 JsonObject obj = new JsonObject();
                 obj.addProperty("id", key);
@@ -152,24 +205,65 @@ public final class BridgeHandlers {
                 if (++added >= limit) break;
             }
         } else if ("biomes".equals(category)) {
+            collectIds(biomeReg.keySet(), query, limit, items);
+        } else if ("structures".equals(category)) {
+            collectIds(structReg.keySet(), query, limit, items);
+        } else if ("entities".equals(category)) {
+            collectIds(BuiltInRegistries.ENTITY_TYPE.keySet(), query, limit, items);
+        } else if ("sounds".equals(category)) {
+            collectIds(BuiltInRegistries.SOUND_EVENT.keySet(), query, limit, items);
+        } else if ("particles".equals(category)) {
+            collectIds(BuiltInRegistries.PARTICLE_TYPE.keySet(), query, limit, items);
+        } else if ("items".equals(category)) {
             int added = 0;
-            for (Identifier id : biomeReg.keySet()) {
+            for (Identifier id : BuiltInRegistries.ITEM.keySet()) {
                 String key = id.toString();
-                if (!query.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(query)) {
-                    continue;
+                if (!query.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(query)) continue;
+                Item item = BuiltInRegistries.ITEM.getValue(id);
+                JsonObject obj = new JsonObject();
+                obj.addProperty("id", key);
+                JsonArray comps = new JsonArray();
+                for (DataComponentType<?> ct : item.components().keySet()) {
+                    Identifier cId = BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(ct);
+                    if (cId != null) comps.add(cId.toString());
                 }
-                items.add(key);
+                obj.add("components", comps);
+                items.add(obj);
                 if (++added >= limit) break;
             }
-        } else if ("structures".equals(category)) {
+        } else if ("enchantments".equals(category)) {
             int added = 0;
-            for (Identifier id : structReg.keySet()) {
+            for (Identifier id : enchReg.keySet()) {
                 String key = id.toString();
-                if (!query.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(query)) {
-                    continue;
-                }
-                items.add(key);
+                if (!query.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(query)) continue;
+                JsonObject obj = new JsonObject();
+                obj.addProperty("id", key);
+                JsonArray tagsArr = new JsonArray();
+                enchReg.getTags().forEach(named -> {
+                    boolean contains = named.stream().anyMatch(h -> h.unwrapKey().map(k -> k.identifier().equals(id)).orElse(false));
+                    if (contains) tagsArr.add("#" + named.key().location());
+                });
+                obj.add("tags", tagsArr);
+                items.add(obj);
                 if (++added >= limit) break;
+            }
+        } else if ("tags".equals(category)) {
+            String tq = query.startsWith("#") ? query.substring(1) : query;
+            collectRegistryTags("block", BuiltInRegistries.BLOCK, tq, limit, items);
+            collectRegistryTags("item", BuiltInRegistries.ITEM, tq, limit, items);
+            collectRegistryTags("entity_type", BuiltInRegistries.ENTITY_TYPE, tq, limit, items);
+            collectRegistryTags("biome", biomeReg, tq, limit, items);
+            collectRegistryTags("structure", structReg, tq, limit, items);
+            collectRegistryTags("enchantment", enchReg, tq, limit, items);
+        } else if ("loot_tables".equals(category)) {
+            if (lootOpt.isPresent()) {
+                int added = 0;
+                for (var rk : lootOpt.get().listElementIds().toList()) {
+                    String key = rk.identifier().toString();
+                    if (!query.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(query)) continue;
+                    items.add(key);
+                    if (++added >= limit) break;
+                }
             }
         } else {
             throw new IllegalArgumentException("Unsupported registry category: " + category);
@@ -177,6 +271,30 @@ public final class BridgeHandlers {
         out.add("items", items);
         out.addProperty("count", items.size());
         return out;
+    }
+
+    private static void collectIds(Iterable<Identifier> keys, String query, int limit, JsonArray out) {
+        int added = 0;
+        for (Identifier id : keys) {
+            String key = id.toString();
+            if (!query.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(query)) continue;
+            out.add(key);
+            if (++added >= limit) break;
+        }
+    }
+
+    private static <T> void collectRegistryTags(String regName, Registry<T> reg, String query, int limit, JsonArray out) {
+        if (out.size() >= limit) return;
+        for (var named : reg.getTags().toList()) {
+            String tagId = named.key().location().toString();
+            if (!query.isEmpty() && !tagId.toLowerCase(Locale.ROOT).contains(query)) continue;
+            JsonObject obj = new JsonObject();
+            obj.addProperty("registry", regName);
+            obj.addProperty("tag", "#" + tagId);
+            obj.addProperty("entries_count", named.size());
+            out.add(obj);
+            if (out.size() >= limit) break;
+        }
     }
 
     private JsonObject handleDatapackValidate(JsonObject params) {
@@ -440,9 +558,10 @@ public final class BridgeHandlers {
     private JsonObject handlePlaceStructure(JsonObject params) {
         String id = getString(params, "structure_id", "");
         int x = getInt(params, "x", 0), y = getInt(params, "y", 64), z = getInt(params, "z", 0);
+        ServerLevel level = resolveLevel(getString(params, "dimension", "minecraft:overworld"));
         // Vanilla syntax: /place structure <structure> [<pos>] (no rotation/mirror args)
         String cmd = String.format(Locale.ROOT, "place structure %s %d %d %d", id, x, y, z);
-        return execCommand(cmd);
+        return execCommand(cmd, null, level);
     }
 
     private JsonObject handlePlaceJigsaw(JsonObject params) {
@@ -450,13 +569,15 @@ public final class BridgeHandlers {
         String target = getString(params, "target", "minecraft:empty");
         int depth = getInt(params, "max_depth", 3);
         int x = getInt(params, "x", 0), y = getInt(params, "y", 64), z = getInt(params, "z", 0);
+        ServerLevel level = resolveLevel(getString(params, "dimension", "minecraft:overworld"));
         String cmd = String.format(Locale.ROOT, "place jigsaw %s %s %d %d %d %d", pool, target, depth, x, y, z);
-        return execCommand(cmd);
+        return execCommand(cmd, null, level);
     }
 
     private JsonObject handleLocate(JsonObject params) {
         String kind = getString(params, "kind", "biome");
         String targetId = getString(params, "target_id", "");
+        ServerLevel level = resolveLevel(getString(params, "dimension", "minecraft:overworld"));
         String cmd = String.format(Locale.ROOT, "locate %s %s", kind, targetId);
         Vec3 originPos = null;
         if (params.has("x") && !params.get("x").isJsonNull() && params.has("z") && !params.get("z").isJsonNull()) {
@@ -465,7 +586,7 @@ public final class BridgeHandlers {
             int oz = params.get("z").getAsInt();
             originPos = new Vec3(ox, oy, oz);
         }
-        JsonObject out = execCommand(cmd, originPos);
+        JsonObject out = execCommand(cmd, originPos, level);
         if (out.has("ok") && out.get("ok").getAsBoolean()) {
             String output = getString(out, "output", "");
             Matcher m = LOCATE_COORDS_PATTERN.matcher(output);
@@ -497,17 +618,193 @@ public final class BridgeHandlers {
         if (command.isBlank()) {
             throw new IllegalArgumentException("command is required");
         }
-        return execCommand(command.startsWith("/") ? command.substring(1) : command);
+        ServerLevel level = resolveLevel(getString(params, "dimension", "minecraft:overworld"));
+        return execCommand(command.startsWith("/") ? command.substring(1) : command, null, level);
+    }
+
+    private JsonObject handleRunCommands(JsonObject params) {
+        String dim = getString(params, "dimension", "minecraft:overworld");
+        int tickSteps = Math.max(0, Math.min(2000, getInt(params, "tick_steps", 0)));
+        JsonArray cmds = params.has("commands") && params.get("commands").isJsonArray()
+                ? params.getAsJsonArray("commands")
+                : new JsonArray();
+
+        JsonObject execResult = onMainThread(() -> {
+            ServerLevel level = resolveLevel(dim);
+            JsonArray results = new JsonArray();
+            boolean allOk = true;
+            for (JsonElement el : cmds) {
+                String raw = el.getAsString();
+                if (raw == null || raw.isBlank()) continue;
+                String clean = raw.startsWith("/") ? raw.substring(1) : raw;
+                JsonObject res = execCommand(clean, null, level);
+                if (!res.get("ok").getAsBoolean()) allOk = false;
+                results.add(res);
+            }
+            JsonObject out = new JsonObject();
+            out.addProperty("ok", allOk);
+            out.addProperty("dimension", dim);
+            out.addProperty("commands_executed", results.size());
+            out.add("results", results);
+            return out;
+        });
+
+        double msptAvg = 0.0;
+        double msptMax = 0.0;
+        if (tickSteps > 0) {
+            TickWaiter waiter = new TickWaiter(tickSteps);
+            tickWaiters.add(waiter);
+            try {
+                List<Long> samples = waiter.future.get(Math.max(30, tickSteps / 5 + 30), TimeUnit.SECONDS);
+                long sum = 0L;
+                long maxNanos = 0L;
+                for (long ns : samples) {
+                    sum += ns;
+                    if (ns > maxNanos) maxNanos = ns;
+                }
+                if (!samples.isEmpty()) {
+                    msptAvg = (sum / (double) samples.size()) / 1_000_000.0;
+                    msptMax = maxNanos / 1_000_000.0;
+                }
+            } catch (Exception ex) {
+                tickWaiters.remove(waiter);
+                throw new RuntimeException("Timed out waiting for " + tickSteps + " server ticks: " + ex.getMessage(), ex);
+            }
+        } else {
+            msptAvg = server.getAverageTickTimeNanos() / 1_000_000.0;
+            msptMax = msptAvg;
+        }
+        double tpsAvg = Math.min(20.0, msptAvg > 0.0 ? 1000.0 / msptAvg : 20.0);
+        execResult.addProperty("ticks_simulated", tickSteps);
+        execResult.addProperty("mspt_avg_ms", Math.round(msptAvg * 1000.0) / 1000.0);
+        execResult.addProperty("mspt_max_ms", Math.round(msptMax * 1000.0) / 1000.0);
+        execResult.addProperty("tps_avg", Math.round(tpsAvg * 100.0) / 100.0);
+        execResult.addProperty("server_avg_mspt_ms", Math.round((server.getAverageTickTimeNanos() / 1_000_000.0) * 1000.0) / 1000.0);
+        return execResult;
+    }
+
+    private JsonObject handleInspectEntities(JsonObject params) {
+        String dim = getString(params, "dimension", "minecraft:overworld");
+        ServerLevel level = resolveLevel(dim);
+        double cx = 0.0, cy = 64.0, cz = 0.0;
+        if (params.has("center") && params.get("center").isJsonArray()) {
+            JsonArray c = params.getAsJsonArray("center");
+            if (c.size() >= 3) {
+                cx = c.get(0).getAsDouble();
+                cy = c.get(1).getAsDouble();
+                cz = c.get(2).getAsDouble();
+            }
+        }
+        double radius = Math.max(0.5, Math.min(128.0, params.has("radius") && !params.get("radius").isJsonNull() ? params.get("radius").getAsDouble() : 32.0));
+        int limit = Math.max(1, Math.min(500, getInt(params, "limit", 200)));
+        double r2 = radius * radius;
+        final double fcx = cx, fcy = cy, fcz = cz;
+        AABB box = new AABB(cx - radius, cy - radius, cz - radius, cx + radius, cy + radius, cz + radius);
+        Scoreboard scoreboard = server.getScoreboard();
+
+        JsonArray entitiesArr = new JsonArray();
+        for (Entity ent : level.getEntities((Entity) null, box, e -> e.position().distanceToSqr(fcx, fcy, fcz) <= r2)) {
+            JsonObject eo = new JsonObject();
+            Identifier typeId = BuiltInRegistries.ENTITY_TYPE.getKey(ent.getType());
+            eo.addProperty("type", typeId != null ? typeId.toString() : "unknown");
+            eo.addProperty("uuid", ent.getStringUUID());
+            Vec3 pos = ent.position();
+            JsonArray posArr = new JsonArray();
+            posArr.add(pos.x);
+            posArr.add(pos.y);
+            posArr.add(pos.z);
+            eo.add("pos", posArr);
+
+            Vec3 mot = ent.getDeltaMovement();
+            JsonArray motArr = new JsonArray();
+            motArr.add(mot.x);
+            motArr.add(mot.y);
+            motArr.add(mot.z);
+            eo.add("motion", motArr);
+
+            JsonArray rotArr = new JsonArray();
+            rotArr.add(ent.getYRot());
+            rotArr.add(ent.getXRot());
+            eo.add("rotation", rotArr);
+
+            JsonArray tagsArr = new JsonArray();
+            for (String tag : ent.entityTags()) {
+                tagsArr.add(tag);
+            }
+            eo.add("tags", tagsArr);
+
+            if (ent instanceof LivingEntity living) {
+                eo.addProperty("health", living.getHealth());
+                eo.addProperty("max_health", living.getMaxHealth());
+                JsonArray effArr = new JsonArray();
+                for (MobEffectInstance eff : living.getActiveEffects()) {
+                    JsonObject effObj = new JsonObject();
+                    effObj.addProperty("id", eff.getEffect().unwrapKey().map(k -> k.identifier().toString()).orElse("unknown"));
+                    effObj.addProperty("amplifier", eff.getAmplifier());
+                    effObj.addProperty("duration", eff.getDuration());
+                    effArr.add(effObj);
+                }
+                eo.add("active_effects", effArr);
+            }
+
+            JsonObject scoresObj = new JsonObject();
+            var playerScores = scoreboard.listPlayerScores(ent);
+            for (var entry : playerScores.object2IntEntrySet()) {
+                Objective obj = entry.getKey();
+                scoresObj.addProperty(obj.getName(), entry.getIntValue());
+            }
+            eo.add("scoreboard", scoresObj);
+
+            if (ent instanceof Merchant merchant) {
+                JsonArray offersArr = new JsonArray();
+                for (MerchantOffer offer : merchant.getOffers()) {
+                    JsonObject oo = new JsonObject();
+                    oo.add("cost_a", itemStackToJson(offer.getBaseCostA()));
+                    ItemStack costB = offer.getCostB();
+                    oo.add("cost_b", costB.isEmpty() ? JsonNull.INSTANCE : itemStackToJson(costB));
+                    oo.add("result", itemStackToJson(offer.getResult()));
+                    offersArr.add(oo);
+                }
+                eo.add("offers", offersArr);
+            }
+
+            entitiesArr.add(eo);
+            if (entitiesArr.size() >= limit) break;
+        }
+
+        JsonObject out = new JsonObject();
+        out.addProperty("dimension", dim);
+        JsonArray centerArr = new JsonArray();
+        centerArr.add(cx);
+        centerArr.add(cy);
+        centerArr.add(cz);
+        out.add("center", centerArr);
+        out.addProperty("radius", radius);
+        out.addProperty("count", entitiesArr.size());
+        out.add("entities", entitiesArr);
+        return out;
+    }
+
+    private static JsonObject itemStackToJson(ItemStack stack) {
+        JsonObject o = new JsonObject();
+        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        o.addProperty("id", id != null ? id.toString() : "unknown");
+        o.addProperty("count", stack.getCount());
+        return o;
     }
 
     private JsonObject execCommand(String command) {
-        return execCommand(command, null);
+        return execCommand(command, null, null);
     }
 
     private JsonObject execCommand(String command, Vec3 originPos) {
+        return execCommand(command, originPos, null);
+    }
+
+    private JsonObject execCommand(String command, Vec3 originPos, ServerLevel level) {
         StringBuilder feedback = new StringBuilder();
         boolean[] ok = new boolean[] { false };
-        int code = execWithOutput(command, feedback, ok, originPos);
+        int code = execWithOutput(command, feedback, ok, originPos, level);
         JsonObject out = new JsonObject();
         out.addProperty("command", command);
         out.addProperty("ok", ok[0] || code > 0);
@@ -516,7 +813,7 @@ public final class BridgeHandlers {
         return out;
     }
 
-    private int execWithOutput(String command, StringBuilder feedback, boolean[] ok, Vec3 originPos) {
+    private int execWithOutput(String command, StringBuilder feedback, boolean[] ok, Vec3 originPos, ServerLevel level) {
         final int[] code = new int[] { 0 };
         CommandSource capture = new CommandSource() {
             @Override
@@ -548,6 +845,9 @@ public final class BridgeHandlers {
                     ok[0] = successful;
                     code[0] = result;
                 });
+        if (level != null) {
+            stack = stack.withLevel(level);
+        }
         if (originPos != null) {
             stack = stack.withPosition(originPos);
         }
