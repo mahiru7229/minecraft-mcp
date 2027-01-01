@@ -93,18 +93,56 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         x: int | None = None,
         y: int | None = None,
         z: int | None = None,
+        dimension: str = "minecraft:overworld",
     ) -> dict[str, Any]:
-        """Locate a biome or structure in the Sandbox world (optionally from origin x, y, z)."""
+        """Locate a biome or structure in the Sandbox world (optionally from origin x, y, z and dimension)."""
         def _run() -> dict[str, Any]:
             if x is not None and z is not None:
-                return service.adapter.locate(kind, target_id, x=x, y=64 if y is None else y, z=z)
-            return service.adapter.locate(kind, target_id)
+                return service.adapter.locate(kind, target_id, x=x, y=64 if y is None else y, z=z, dimension=dimension)
+            return service.adapter.locate(kind, target_id, dimension=dimension)
         return await service.run_tracked("worldgen_locate", _run)
 
     @mcp.tool(annotations=MUT)
-    async def worldgen_place(structure_id: str, x: int, y: int, z: int, rotation: str = "NONE", mirror: str = "NONE") -> dict[str, Any]:
-        """Place a registered structure on the Sandbox server."""
-        return await service.run_tracked("worldgen_place", lambda: service.adapter.place_structure(structure_id, x, y, z, rotation, mirror))
+    async def worldgen_place(
+        structure_id: str,
+        x: int,
+        y: int,
+        z: int,
+        rotation: str = "NONE",
+        mirror: str = "NONE",
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
+        """Place a registered structure on the Sandbox server in the target dimension."""
+        return await service.run_tracked(
+            "worldgen_place",
+            lambda: service.adapter.place_structure(structure_id, x, y, z, rotation, mirror, dimension=dimension),
+        )
+
+    @mcp.tool(annotations=MUT)
+    async def sandbox_run_command(
+        commands: list[str],
+        tick_steps: int = 0,
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
+        """Execute command(s) in the Sandbox server, advance tick_steps ticks, and report output + MSPT/TPS."""
+        return await service.run_tracked(
+            "sandbox_run_command",
+            lambda: service.adapter.run_commands(commands, tick_steps=tick_steps, dimension=dimension),
+        )
+
+    @mcp.tool(annotations=RO)
+    async def sandbox_inspect_entities(
+        dimension: str = "minecraft:overworld",
+        center: list[float] | None = None,
+        radius: float = 32.0,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Inspect entities within radius (type, pos, motion, health, tags, active_effects, scoreboard, offers)."""
+        c = (float(center[0]), float(center[1]), float(center[2])) if (center and len(center) >= 3) else (0.0, 64.0, 0.0)
+        return await service.run_tracked(
+            "sandbox_inspect_entities",
+            lambda: service.adapter.inspect_entities(dimension=dimension, center=c, radius=radius, limit=limit),
+        )
 
     # ---- Observation & Visualization (5 tools) ----
     @mcp.tool(annotations=RO)
@@ -118,17 +156,28 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
 
     @mcp.tool(annotations=RO)
     async def render_view_set(
-        blueprint_id: str,
+        blueprint_id: str | None = None,
         views: list[str] | None = None,
         foliage_strip: bool = False,
         terrain_ghost_opacity: float | None = None,
         max_y: int | None = None,
         min_y: int | None = None,
+        dimension: str | None = None,
+        region: list[int] | None = None,
     ) -> dict[str, Any]:
-        """Render multi-angle headless views (with optional max_y/min_y cutaway) paired with occlusion coverage JSON."""
+        """Render multi-angle headless views of a blueprint or live world region/dimension with optional min_y/max_y cutaway."""
         return await service.run_tracked(
             "render_view_set",
-            lambda: service.render_views(blueprint_id, views, foliage_strip, terrain_ghost_opacity, max_y=max_y, min_y=min_y),
+            lambda: service.render_views(
+                blueprint_id,
+                views,
+                foliage_strip,
+                terrain_ghost_opacity,
+                max_y=max_y,
+                min_y=min_y,
+                dimension=dimension,
+                region=region,
+            ),
         )
 
     @mcp.tool(annotations=RO)
@@ -179,11 +228,20 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         return await service.run_tracked("spatial_analyze", _run)
 
     @mcp.tool(annotations=RO)
-    async def terrain_analyze(x1: int, z1: int, x2: int, z2: int, y1: int = 40, y2: int = 100, render_maps: bool = True) -> dict[str, Any]:
+    async def terrain_analyze(
+        x1: int,
+        z1: int,
+        x2: int,
+        z2: int,
+        y1: int = 40,
+        y2: int = 100,
+        render_maps: bool = True,
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
         """Analyze terrain elevation, hillshade, slope, curvature, contours, and candidate flat build sites."""
         def _run() -> dict[str, Any]:
             box = BoundingBox(x1=min(x1, x2), y1=y1, z1=min(z1, z2), x2=max(x1, x2), y2=y2, z2=max(z1, z2))
-            vol, meta = service.adapter.read_region(box, include_light=False, include_biomes=False, include_entities=False, heightmaps=True)
+            vol, meta = service.adapter.read_region(box, dimension=dimension, include_light=False, include_biomes=False, include_entities=False, heightmaps=True)
             hm = meta["heightmaps"]["MOTION_BLOCKING_NO_LEAVES"]
             summary = analyze_terrain_summary(hm, box.x1, box.z1, box.width, box.depth)
             arts: list[dict[str, Any]] = []
@@ -207,39 +265,66 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         return await service.run_tracked("terrain_analyze", _run)
 
     @mcp.tool(annotations=RO)
-    async def terrain_preview_modification(x1: int, z1: int, x2: int, z2: int, target_y: int) -> dict[str, Any]:
+    async def terrain_preview_modification(
+        x1: int,
+        z1: int,
+        x2: int,
+        z2: int,
+        target_y: int,
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
         """Preview cut/fill volume before any terrain modification (strictly read-only)."""
         def _run() -> dict[str, Any]:
             box = BoundingBox(x1=min(x1, x2), y1=0, z1=min(z1, z2), x2=max(x1, x2), y2=0, z2=max(z1, z2))
-            _, meta = service.adapter.read_region(box, include_light=False, include_biomes=False, include_entities=False, heightmaps=True)
+            _, meta = service.adapter.read_region(box, dimension=dimension, include_light=False, include_biomes=False, include_entities=False, heightmaps=True)
             heights, unloaded = extract_height_matrix(meta["heightmaps"]["MOTION_BLOCKING_NO_LEAVES"], box.width, box.depth)
             return preview_terrain_modification(heights, unloaded, box.x1, box.z1, box, target_y)
         return await service.run_tracked("terrain_preview_modification", _run)
 
     @mcp.tool(annotations=RO)
-    async def biome_inspect_and_test(x1: int, y1: int, z1: int, x2: int, y2: int, z2: int, blueprint_id: str | None = None, target_biome: str = "minecraft:plains") -> dict[str, Any]:
-        """Inspect 3D biomes at target Y slice and optionally test a blueprint against biome climate/rules."""
+    async def biome_inspect_and_test(
+        x1: int,
+        y1: int,
+        z1: int,
+        x2: int,
+        y2: int,
+        z2: int,
+        blueprint_id: str | None = None,
+        target_biome: str = "minecraft:plains",
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
+        """Inspect 3D biomes at target Y slice in any dimension and render a 2D biome map PNG."""
         def _run() -> dict[str, Any]:
             box = BoundingBox.from_corners((x1, y1, z1), (x2, y2, z2))
-            vol, _ = service.adapter.read_region(box, include_light=False, include_biomes=True, include_entities=False, heightmaps=False)
+            vol, _ = service.adapter.read_region(box, dimension=dimension, include_light=False, include_biomes=True, include_entities=False, heightmaps=False)
             info = inspect_biomes_at_y(vol, 0)
             bp = service._artifact_path("biome_map.png")
             render_biome_map_png(vol, 0, bp)
             out: dict[str, Any] = {
+                "dimension": dimension,
                 "biome_slice": info,
                 "artifacts": [{"artifact_id": bp.name, "kind": "png", "label": "biome_map", "path": str(bp), "url": f"/api/artifacts/{bp.name}"}],
             }
             if blueprint_id:
-                out["structure_test"] = test_structure_in_biome(service.get_blueprint_volume(blueprint_id), target_biome)
+                out["structure_test"] = test_structure_in_biome(service.get_blueprint_volume(blueprint_id), target_biome, dimension=dimension)
             return out
         return await service.run_tracked("biome_inspect_and_test", _run)
 
     @mcp.tool(annotations=RO)
-    async def lighting_inspect(x1: int, y1: int, z1: int, x2: int, y2: int, z2: int, target_biome: str = "minecraft:plains") -> dict[str, Any]:
+    async def lighting_inspect(
+        x1: int,
+        y1: int,
+        z1: int,
+        x2: int,
+        y2: int,
+        z2: int,
+        target_biome: str = "minecraft:plains",
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
         """Inspect authoritative server block_light/sky_light and render mob-spawn risk heatmap."""
         def _run() -> dict[str, Any]:
             box = BoundingBox.from_corners((x1, y1, z1), (x2, y2, z2))
-            vol, _ = service.adapter.read_region(box, include_light=True, include_biomes=False, include_entities=False, heightmaps=False)
+            vol, _ = service.adapter.read_region(box, dimension=dimension, include_light=True, include_biomes=False, include_entities=False, heightmaps=False)
             lp = service._artifact_path("light_heatmap.png")
             res = inspect_lighting(vol, target_biome=target_biome, heatmap_path=lp)
             res["artifacts"] = [{"artifact_id": lp.name, "kind": "png", "label": "light_heatmap", "path": str(lp), "url": f"/api/artifacts/{lp.name}"}]
@@ -315,9 +400,14 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
 
     @mcp.tool(annotations=RO)
     async def datapack_validate(pack_path: str) -> dict[str, Any]:
-        """Validate Datapack pack.mcmeta and JSON files via the bridge."""
+        """Validate Datapack pack.mcmeta and JSON files via the bridge, including live server codec errors."""
         safe = service.safe_path(pack_path)
-        return await service.run_tracked("datapack_validate", lambda: service.adapter.datapack_validate(str(safe)))
+        def _run() -> dict[str, Any]:
+            res = service.adapter.datapack_validate(str(safe))
+            if service.server_manager is not None:
+                res["server_load_errors"] = service.server_manager.extract_datapack_load_errors()
+            return res
+        return await service.run_tracked("datapack_validate", _run)
 
     @mcp.tool(annotations=RW)
     async def datapack_export(
@@ -350,12 +440,19 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
 
     # ---- Placement Evaluation & Occlusion (2 tools) ----
     @mcp.tool(annotations=RO)
-    async def placement_evaluate_dry_run(blueprint_id: str, x: int, y: int, z: int, rotation: str = "NONE") -> dict[str, Any]:
+    async def placement_evaluate_dry_run(
+        blueprint_id: str,
+        x: int,
+        y: int,
+        z: int,
+        rotation: str = "NONE",
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
         """Step 1 zero-mutation placement scoring (<50ms) against terrain."""
         def _run() -> dict[str, Any]:
             vol = service.get_blueprint_volume(blueprint_id)
             box = BoundingBox.from_size((x, y, z), vol.width, vol.height, vol.depth).pad(4)
-            terrain, _ = service.adapter.read_region(box, include_light=False, include_biomes=True, include_entities=False, heightmaps=False)
+            terrain, _ = service.adapter.read_region(box, dimension=dimension, include_light=False, include_biomes=True, include_entities=False, heightmaps=False)
             return evaluate_placement_dry_run(vol, terrain, (x, y, z), Rotation(rotation))
         return await service.run_tracked("placement_evaluate_dry_run", _run)
 
@@ -368,6 +465,7 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
         z: int,
         rotation: str = "NONE",
         placement_mode: str = "structure",
+        dimension: str = "minecraft:overworld",
     ) -> dict[str, Any]:
         """Step 2-3 Sandbox placement + auto-tracked bounds/rotation + 5-label semantic diff + 6 occlusion views."""
         def _run() -> dict[str, Any]:
@@ -379,6 +477,7 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
                 (x, y, z),
                 service.artifacts_dir / f"placement_{blueprint_id}",
                 Rotation(rotation),
+                dimension=dimension,
                 custom_palette=service.texture_palette,
                 placement_mode=placement_mode,
             )

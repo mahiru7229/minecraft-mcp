@@ -161,6 +161,12 @@ class BuilderService:
         status = self.adapter.server_status()
         blocks = blocks_resp.get("items") or []
         biomes = biomes_resp.get("items") or []
+        extras: dict[str, Any] = {}
+        for cat in ("entities", "items", "enchantments", "sounds", "particles"):
+            try:
+                extras[cat] = self.adapter.registry_query(category=cat, query="").get("items") or []
+            except Exception:
+                extras[cat] = None
         if blocks:
             save_registry_cache(
                 self.registry_cache_path,
@@ -169,8 +175,61 @@ class BuilderService:
                 mc_version=str(blocks_resp.get("mc_version", self.mc_version)),
                 pack_format=str(blocks_resp.get("pack_format", self.version_profile.pack_format)),
                 data_version=int(status.get("data_version", self.version_profile.data_version)),
+                entities=extras["entities"],
+                items=extras["items"],
+                enchantments=extras["enchantments"],
+                sounds=extras["sounds"],
+                particles=extras["particles"],
             )
-        return {"blocks_cached": len(blocks), "biomes_cached": len(biomes), "cache_path": str(self.registry_cache_path)}
+        return {
+            "blocks_cached": len(blocks),
+            "biomes_cached": len(biomes),
+            "entities_cached": len(extras["entities"] or []),
+            "items_cached": len(extras["items"] or []),
+            "enchantments_cached": len(extras["enchantments"] or []),
+            "cache_path": str(self.registry_cache_path),
+        }
+
+    def expand_datapack_paths(self, raw_paths: list[str] | None) -> list[Path]:
+        """Resolve single datapacks, container folders holding multiple packs, and globs safely."""
+        if not raw_paths:
+            return []
+        discovered: list[Path] = []
+        seen: set[Path] = set()
+
+        def _add(p: Path) -> None:
+            rp = p.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                discovered.append(rp)
+
+        for raw in raw_paths:
+            if any(ch in raw for ch in ("*", "?", "[")):
+                raw_p = Path(raw)
+                if raw_p.is_absolute():
+                    import glob as _glob
+                    matches = [Path(m) for m in sorted(_glob.glob(raw))]
+                else:
+                    matches = sorted(self.workspace_root.glob(raw))
+                for m in matches:
+                    safe = resolve_allowed_path(m, self.allowed_roots)
+                    if safe.is_dir() and (safe / "pack.mcmeta").is_file():
+                        _add(safe)
+                continue
+
+            safe = self.safe_path(raw)
+            if safe.is_dir() and (safe / "pack.mcmeta").is_file():
+                _add(safe)
+            elif safe.is_dir():
+                children = sorted(c for c in safe.iterdir() if c.is_dir() and (c / "pack.mcmeta").is_file())
+                if children:
+                    for c in children:
+                        _add(c)
+                else:
+                    _add(safe)
+            else:
+                _add(safe)
+        return discovered
 
     def sandbox_lifecycle(
         self,
@@ -195,6 +254,7 @@ class BuilderService:
                 "bridge_jar": str(self.bridge_jar),
                 "java_bin": self.java_bin,
                 "registry_cache_exists": self.registry_cache_path.is_file(),
+                "load_errors": self.server_manager.extract_datapack_load_errors() if self.server_manager else [],
                 "server": self.adapter.server_status(),
             }
 
@@ -217,7 +277,7 @@ class BuilderService:
                     self.mc_version = target_profile.mc_version
                     self.registry_cache_path = self.sandbox_dir / f"registry_cache_{self.mc_version}.json"
                     version_changed = True
-            resolved_packs: list[Path] = [self.safe_path(p) for p in (datapack_paths or [])]
+            resolved_packs: list[Path] = self.expand_datapack_paths(datapack_paths)
             mgr = self._ensure_server_manager(seed=seed, level_type=level_type)
             if (
                 act == "start"
@@ -234,6 +294,7 @@ class BuilderService:
                     "adapter": "fabric",
                     "mc_version": self.mc_version,
                     "already_running": True,
+                    "load_errors": mgr.extract_datapack_load_errors(),
                     "server": mgr.adapter.server_status(),
                 }
             mgr.restart(new_seed=seed, level_type=level_type, wipe_world=wipe_world, datapack_paths=resolved_packs)
@@ -247,6 +308,7 @@ class BuilderService:
                 "mc_version": self.mc_version,
                 "port": mgr.port,
                 "datapacks_installed": [str(p) for p in resolved_packs],
+                "load_errors": mgr.extract_datapack_load_errors(),
                 "registry_cache": cache_info,
                 "server": self.adapter.server_status(),
             }
@@ -371,27 +433,46 @@ class BuilderService:
     # --- Convenience operations invoked by MCP tools ---
     def render_views(
         self,
-        blueprint_id: str,
+        blueprint_id: str | None = None,
         views: list[str] | None = None,
         foliage_strip: bool = False,
         terrain_ghost_opacity: float | None = None,
         max_y: int | None = None,
         min_y: int | None = None,
+        dimension: str | None = None,
+        region: list[int] | None = None,
     ) -> dict[str, Any]:
-        vol = self.get_blueprint_volume(blueprint_id)
+        if region is not None:
+            if len(region) != 6:
+                raise ValueError("region must contain 6 integers: [x1, y1, z1, x2, y2, z2]")
+            box = BoundingBox.from_corners((int(region[0]), int(region[1]), int(region[2])), (int(region[3]), int(region[4]), int(region[5])))
+            dim = dimension or "minecraft:overworld"
+            vol, _ = self.adapter.read_region(box, dimension=dim, include_light=False, include_biomes=False, include_entities=False, heightmaps=False)
+            label_id = f"region_{dim.replace(':', '_')}"
+            mbp = None
+        else:
+            if not blueprint_id:
+                raise ValueError("Either blueprint_id or region [x1, y1, z1, x2, y2, z2] is required")
+            vol = self.get_blueprint_volume(blueprint_id)
+            label_id = blueprint_id
+            mbp = self.blueprints.get(blueprint_id)
+
         view_list = views or ["iso_se", "front", "top"]
         clip_min: tuple[int, int, int] | None = None
         clip_max: tuple[int, int, int] | None = None
         if min_y is not None or max_y is not None:
-            y0 = max(0, min(vol.height - 1, 0 if min_y is None else min_y))
-            y1 = max(y0, min(vol.height - 1, vol.height - 1 if max_y is None else max_y))
+            base_y = vol.origin.y if region is not None else 0
+            local_min = 0 if min_y is None else (min_y - base_y)
+            local_max = (vol.height - 1) if max_y is None else (max_y - base_y)
+            y0 = max(0, min(vol.height - 1, local_min))
+            y1 = max(y0, min(vol.height - 1, local_max))
             clip_min = (0, y0, 0)
             clip_max = (vol.width - 1, y1, vol.depth - 1)
         rev_id = f"rev-{uuid4().hex[:8]}"
         artifacts: list[dict[str, Any]] = []
         for v in view_list:
             suffix = f"_y{clip_min[1]}-{clip_max[1]}" if (clip_min and clip_max) else ""
-            out_p = self._artifact_path(f"{blueprint_id}_{v}{suffix}.png")
+            out_p = self._artifact_path(f"{label_id}_{v}{suffix}.png")
             render_volume(
                 vol,
                 CameraSpec(
@@ -405,11 +486,14 @@ class BuilderService:
                 output_path=out_p,
             )
             artifacts.append({"artifact_id": out_p.name, "kind": "png", "label": v, "path": str(out_p), "url": f"/api/artifacts/{out_p.name}"})
-        self.active_camera = {"view": view_list[-1], "views": view_list, "min_y": min_y, "max_y": max_y}
-        mbp = self.blueprints.get(blueprint_id)
+        self.active_camera = {"view": view_list[-1], "views": view_list, "min_y": min_y, "max_y": max_y, "dimension": dimension}
         room_boxes = {r.id: BoundingBox(x1=r.bounds["x1"], y1=r.bounds["y1"], z1=r.bounds["z1"], x2=r.bounds["x2"], y2=r.bounds["y2"], z2=r.bounds["z2"]) for r in (mbp.rooms if mbp else [])}
         occ = analyze_occlusion(vol, views=view_list, regions=room_boxes, clip_min=clip_min, clip_max=clip_max)
-        return DualOutput(revision_id=rev_id, data={"occlusion": occ, "cutaway": {"min_y": min_y, "max_y": max_y}, "texture_palette_active": self.texture_palette is not None}, artifacts=artifacts).model_dump()
+        return DualOutput(
+            revision_id=rev_id,
+            data={"occlusion": occ, "cutaway": {"min_y": min_y, "max_y": max_y}, "dimension": dimension, "texture_palette_active": self.texture_palette is not None},
+            artifacts=artifacts,
+        ).model_dump()
 
     def mesh_for_blueprint(self, blueprint_id: str, max_y: int | None = None) -> dict[str, Any]:
         vol = self.get_blueprint_volume(blueprint_id)

@@ -182,13 +182,42 @@ class FabricWorldAdapter:
         x: int | None = None,
         y: int | None = None,
         z: int | None = None,
+        dimension: str = "minecraft:overworld",
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {"kind": kind, "target_id": target_id}
+        params: dict[str, Any] = {"kind": kind, "target_id": target_id, "dimension": dimension}
         if x is not None and z is not None:
             params["x"] = x
             params["y"] = 64 if y is None else y
             params["z"] = z
         return self._call("world_locate", params)
 
-    def run_command(self, command: str) -> dict[str, Any]:
-        return self._call("run_command", {"command": command})
+    def run_command(self, command: str, dimension: str = "minecraft:overworld") -> dict[str, Any]:
+        return self._call("run_command", {"command": command, "dimension": dimension})
+
+    def run_commands(
+        self,
+        commands: list[str],
+        tick_steps: int = 0,
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
+        return self._call(
+            "sandbox_run_commands",
+            {"commands": commands, "tick_steps": tick_steps, "dimension": dimension},
+        )
+
+    def inspect_entities(
+        self,
+        dimension: str = "minecraft:overworld",
+        center: tuple[float, float, float] = (0.0, 64.0, 0.0),
+        radius: float = 32.0,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        return self._call(
+            "sandbox_inspect_entities",
+            {
+                "dimension": dimension,
+                "center": [float(center[0]), float(center[1]), float(center[2])],
+                "radius": float(radius),
+                "limit": int(limit),
+            },
+        )

@@ -67,14 +67,68 @@ DEFAULT_BIOMES: list[str] = [
     "minecraft:plains",
     "minecraft:forest",
     "minecraft:dark_forest",
+    "minecraft:pale_garden",
+    "minecraft:dappled_forest",
     "minecraft:taiga",
     "minecraft:snowy_taiga",
     "minecraft:desert",
     "minecraft:ocean",
     "minecraft:lush_caves",
     "minecraft:sulfur_caves",
+    "minecraft:ice_caves",
     "minecraft:deep_dark",
     "minecraft:mushroom_fields",
+]
+
+DEFAULT_ENTITIES: list[str] = [
+    "minecraft:zombie",
+    "minecraft:skeleton",
+    "minecraft:villager",
+    "minecraft:creaking",
+    "minecraft:frostbite",
+    "minecraft:parched",
+    "minecraft:camel_husk",
+    "minecraft:nautilus",
+    "minecraft:zombie_nautilus",
+    "minecraft:sulfur_cube",
+    "minecraft:item_display",
+    "minecraft:block_display",
+    "minecraft:marker",
+    "minecraft:item_frame",
+]
+
+DEFAULT_ITEMS: list[dict[str, Any]] = [
+    {"id": "minecraft:diamond_sword", "components": ["minecraft:max_damage", "minecraft:attribute_modifiers"]},
+    {"id": "minecraft:emerald", "components": []},
+    {"id": "minecraft:ice_ball", "components": []},
+    {"id": "minecraft:spear", "components": ["minecraft:max_damage"]},
+]
+
+DEFAULT_ENCHANTMENTS: list[dict[str, Any]] = [
+    {"id": "minecraft:sharpness", "tags": ["#minecraft:in_enchanting_table", "#minecraft:tradeable"]},
+    {"id": "minecraft:unbreaking", "tags": ["#minecraft:in_enchanting_table", "#minecraft:tradeable"]},
+]
+
+DEFAULT_TAGS: list[dict[str, Any]] = [
+    {"registry": "enchantment", "tag": "#minecraft:in_enchanting_table", "entries_count": 2},
+    {"registry": "enchantment", "tag": "#minecraft:tradeable", "entries_count": 2},
+    {"registry": "structure", "tag": "#minecraft:eye_of_ender_located", "entries_count": 1},
+]
+
+DEFAULT_LOOT_TABLES: list[str] = [
+    "minecraft:chests/simple_dungeon",
+    "minecraft:entities/zombie",
+]
+
+DEFAULT_SOUNDS: list[str] = [
+    "minecraft:entity.zombie.ambient",
+    "minecraft:block.amethyst_block.chime",
+]
+
+DEFAULT_PARTICLES: list[str] = [
+    "minecraft:snowflake",
+    "minecraft:flame",
+    "minecraft:pale_oak_leaves",
 ]
 
 
@@ -85,19 +139,37 @@ def save_registry_cache(
     mc_version: str = DEFAULT_MC_VERSION,
     pack_format: str | None = None,
     data_version: int | None = None,
+    entities: list[str] | None = None,
+    items: list[dict[str, Any]] | None = None,
+    enchantments: list[dict[str, Any]] | None = None,
+    tags: list[dict[str, Any]] | None = None,
+    loot_tables: list[str] | None = None,
+    sounds: list[str] | None = None,
+    particles: list[str] | None = None,
 ) -> Path:
     """Persist live server registry snapshot to a gitignored JSON cache file."""
     prof = SUPPORTED_MC_VERSIONS.get(mc_version)
     eff_fmt = pack_format if pack_format is not None else (prof.pack_format if prof else "129.0")
     eff_dv = data_version if data_version is not None else (prof.data_version if prof else 5141)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "mc_version": mc_version,
         "pack_format": eff_fmt,
         "data_version": eff_dv,
         "blocks": blocks,
         "biomes": biomes,
     }
+    for k, v in (
+        ("entities", entities),
+        ("items", items),
+        ("enchantments", enchantments),
+        ("tags", tags),
+        ("loot_tables", loot_tables),
+        ("sounds", sounds),
+        ("particles", particles),
+    ):
+        if v is not None:
+            payload[k] = v
     cache_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return cache_path
 
@@ -136,6 +208,13 @@ class MockWorldAdapter:
         if cached is not None:
             self._blocks: list[dict[str, Any]] = cached["blocks"]
             self._biomes: list[str] = cached.get("biomes") or DEFAULT_BIOMES
+            self._entities: list[str] = cached.get("entities") or DEFAULT_ENTITIES
+            self._items: list[dict[str, Any]] = cached.get("items") or DEFAULT_ITEMS
+            self._enchantments: list[dict[str, Any]] = cached.get("enchantments") or DEFAULT_ENCHANTMENTS
+            self._tags: list[dict[str, Any]] = cached.get("tags") or DEFAULT_TAGS
+            self._loot_tables: list[str] = cached.get("loot_tables") or DEFAULT_LOOT_TABLES
+            self._sounds: list[str] = cached.get("sounds") or DEFAULT_SOUNDS
+            self._particles: list[str] = cached.get("particles") or DEFAULT_PARTICLES
             self.mc_version = str(cached.get("mc_version", self.mc_version))
             self.pack_format = str(cached.get("pack_format", self.pack_format))
             cached_prof = SUPPORTED_MC_VERSIONS.get(self.mc_version)
@@ -144,6 +223,13 @@ class MockWorldAdapter:
         else:
             self._blocks = DEFAULT_BLOCK_REGISTRY
             self._biomes = DEFAULT_BIOMES
+            self._entities = DEFAULT_ENTITIES
+            self._items = DEFAULT_ITEMS
+            self._enchantments = DEFAULT_ENCHANTMENTS
+            self._tags = DEFAULT_TAGS
+            self._loot_tables = DEFAULT_LOOT_TABLES
+            self._sounds = DEFAULT_SOUNDS
+            self._particles = DEFAULT_PARTICLES
             self._registry_source = "synthetic"
         self.loaded_chunks: set[tuple[int, int]] = set()
         self.overrides: dict[tuple[int, int, int], BlockState] = {}
@@ -195,12 +281,13 @@ class MockWorldAdapter:
                 "loaded_chunks": len(self.loaded_chunks),
                 "loaded_blocks": len(self._blocks),
                 "registry_source": self._registry_source,
+                "dimensions": ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
             }
         )
         return out
 
     def registry_query(self, category: str = "summary", query: str = "", limit: int = 2000) -> dict[str, Any]:
-        q = query.lower()
+        q = query.lower().lstrip("#") if category == "tags" else query.lower()
         if category == "summary":
             return {
                 "category": "summary",
@@ -209,6 +296,12 @@ class MockWorldAdapter:
                 "block_count": len(self._blocks),
                 "biome_count": len(self._biomes),
                 "structure_count": len(self.registered_structures),
+                "entity_count": len(self._entities),
+                "item_count": len(self._items),
+                "enchantment_count": len(self._enchantments),
+                "sound_count": len(self._sounds),
+                "particle_count": len(self._particles),
+                "loot_table_count": len(self._loot_tables),
                 "registry_source": self._registry_source,
             }
         if category == "blocks":
@@ -220,6 +313,27 @@ class MockWorldAdapter:
         if category == "structures":
             items = [s for s in self.registered_structures if not q or q in s.lower()]
             return {"category": "structures", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
+        if category == "entities":
+            items = [e for e in self._entities if not q or q in e.lower()][:limit]
+            return {"category": "entities", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
+        if category == "items":
+            items = [it for it in self._items if not q or q in it["id"].lower()][:limit]
+            return {"category": "items", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
+        if category == "enchantments":
+            items = [en for en in self._enchantments if not q or q in en["id"].lower()][:limit]
+            return {"category": "enchantments", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
+        if category == "tags":
+            items = [tg for tg in self._tags if not q or q in tg["tag"].lower()][:limit]
+            return {"category": "tags", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
+        if category == "loot_tables":
+            items = [lt for lt in self._loot_tables if not q or q in lt.lower()][:limit]
+            return {"category": "loot_tables", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
+        if category == "sounds":
+            items = [sn for sn in self._sounds if not q or q in sn.lower()][:limit]
+            return {"category": "sounds", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
+        if category == "particles":
+            items = [pt for pt in self._particles if not q or q in pt.lower()][:limit]
+            return {"category": "particles", "mc_version": self.mc_version, "pack_format": self.pack_format, "items": items, "count": len(items)}
         raise ValueError(f"Unsupported registry category: {category}")
 
     def datapack_validate(self, pack_path: str) -> dict[str, Any]:
@@ -405,15 +519,80 @@ class MockWorldAdapter:
             return {"ok": False, "output": f"Unknown pool: {pool_id}"}
         return self.place_structure(pieces[0], x, y, z, dimension=dimension)
 
-    def locate(self, kind: str, target_id: str, x: int = 0, y: int = 64, z: int = 0) -> dict[str, Any]:
+    def locate(
+        self,
+        kind: str,
+        target_id: str,
+        x: int = 0,
+        y: int = 64,
+        z: int = 0,
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
         return {
             "ok": True,
             "kind": kind,
             "target_id": target_id,
+            "dimension": dimension,
             "coordinates": [x, y, z],
             "x": x,
             "y": y,
             "z": z,
             "distance_blocks": 0,
             "output": f"Located {target_id} at [{x}, {y}, {z}]",
+        }
+
+    def run_commands(
+        self,
+        commands: list[str],
+        tick_steps: int = 0,
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]:
+        results = [
+            {"command": c, "ok": True, "result_code": 1, "output": f"mock executed: {c}"}
+            for c in commands
+            if c.strip()
+        ]
+        return {
+            "ok": True,
+            "dimension": dimension,
+            "commands_executed": len(results),
+            "results": results,
+            "ticks_simulated": max(0, int(tick_steps)),
+            "mspt_avg_ms": 0.5,
+            "mspt_max_ms": 1.0,
+            "tps_avg": 20.0,
+            "server_avg_mspt_ms": 0.5,
+        }
+
+    def inspect_entities(
+        self,
+        dimension: str = "minecraft:overworld",
+        center: tuple[float, float, float] = (0.0, 64.0, 0.0),
+        radius: float = 32.0,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        cx, cy, cz = center
+        r2 = radius * radius
+        out = []
+        for ent in self.entities:
+            dx, dy, dz = ent.pos[0] - cx, ent.pos[1] - cy, ent.pos[2] - cz
+            if dx * dx + dy * dy + dz * dz <= r2:
+                out.append(
+                    {
+                        "type": ent.id,
+                        "pos": list(ent.pos),
+                        "motion": [0.0, 0.0, 0.0],
+                        "rotation": list(ent.rotation),
+                        "tags": list(ent.data.get("Tags", [])),
+                        "scoreboard": dict(ent.data.get("scoreboard", {})),
+                    }
+                )
+                if len(out) >= limit:
+                    break
+        return {
+            "dimension": dimension,
+            "center": [cx, cy, cz],
+            "radius": radius,
+            "count": len(out),
+            "entities": out,
         }

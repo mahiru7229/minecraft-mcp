@@ -7,15 +7,68 @@ Downloads Fabric server launcher + Fabric API strictly at runtime into gitignore
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import shutil
 import socket
 import subprocess
 import time
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 import httpx
+
+_LOAD_ERR_MARKERS = (
+    "couldn't parse",
+    "failed to parse",
+    "parsing error loading",
+    "error loading",
+    "unable to load",
+    "failed to load function",
+    "unknown registry",
+    "not a json",
+    "malformedjsonexception",
+    "jsonsyntaxexception",
+    "missed input",
+    "no key ",
+)
+_LOG_LINE_RE = re.compile(r"^\[[^\]]+\]\s+\[[^/]+/(ERROR|WARN)\]:\s*(.*)$")
+_RESOURCE_RE = re.compile(r"([a-z0-9_.\-]+:[a-z0-9_./\-]+|data/[a-z0-9_./\-]+\.json|file/[a-z0-9_./\-]+)")
+
+
+def parse_datapack_load_errors(log_text: str) -> list[dict[str, Any]]:
+    """Extract structured JSON/codec/function errors and resource paths from MC 26.2-26.4.1 server logs."""
+    lines = log_text.splitlines()
+    errors: list[dict[str, Any]] = []
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        m = _LOG_LINE_RE.match(raw)
+        if m:
+            severity, body = m.group(1), m.group(2).strip()
+            low = body.lower()
+            if any(marker in low for marker in _LOAD_ERR_MARKERS):
+                detail_lines = [body]
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith("[") and lines[j].strip():
+                    detail_lines.append(lines[j].strip())
+                    j += 1
+                    if len(detail_lines) >= 4:
+                        break
+                full_msg = " | ".join(detail_lines)
+                rm = _RESOURCE_RE.search(full_msg)
+                errors.append(
+                    {
+                        "severity": severity,
+                        "file": rm.group(1) if rm else None,
+                        "message": full_msg,
+                        "line": i + 1,
+                    }
+                )
+                i = j
+                continue
+        i += 1
+    return errors
 
 from mcbuilder_core.versions import (
     DEFAULT_MC_VERSION,
@@ -176,6 +229,13 @@ class SandboxServerManager:
         self.stop()
         log_tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
         raise TimeoutError(f"Fabric {self.mc_version} bridge did not become healthy within {wait_seconds}s:\n{log_tail}")
+
+    def extract_datapack_load_errors(self) -> list[dict[str, Any]]:
+        """Read server-stdout.log and extract structured JSON/codec/function load errors."""
+        log_path = self.server_dir / "server-stdout.log"
+        if not log_path.is_file():
+            return []
+        return parse_datapack_load_errors(log_path.read_text(encoding="utf-8", errors="replace"))
 
     def stop(self, timeout: int = 30) -> None:
         if self._proc is not None:

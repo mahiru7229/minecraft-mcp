@@ -118,7 +118,7 @@ async def test_sandbox_lifecycle_tool_status_and_stop(tmp_path: Path):
     mcp = create_mcp_server(svc)
     tools = {t.name for t in await mcp.list_tools()}
     assert "sandbox_lifecycle" in tools
-    assert len(tools) == 35
+    assert len(tools) == 37
 
     st = svc.sandbox_lifecycle("status")
     assert st["running"] is False and st["adapter"] == "mock"

@@ -150,4 +150,27 @@ class WorldAdapter(Protocol):
         dimension: str = "minecraft:overworld",
     ) -> dict[str, Any]: ...
 
-    def locate(self, kind: str, target_id: str, x: int = 0, y: int = 64, z: int = 0) -> dict[str, Any]: ...
+    def locate(
+        self,
+        kind: str,
+        target_id: str,
+        x: int = 0,
+        y: int = 64,
+        z: int = 0,
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]: ...
+
+    def run_commands(
+        self,
+        commands: list[str],
+        tick_steps: int = 0,
+        dimension: str = "minecraft:overworld",
+    ) -> dict[str, Any]: ...
+
+    def inspect_entities(
+        self,
+        dimension: str = "minecraft:overworld",
+        center: tuple[float, float, float] = (0.0, 64.0, 0.0),
+        radius: float = 32.0,
+        limit: int = 200,
+    ) -> dict[str, Any]: ...

@@ -170,3 +170,97 @@ async def test_nbt_roundtrip_and_build_ops_preserve_2641_block_entities_and_enti
     jigs = [c.jigsaw for c in dec.connections if c.kind == "jigsaw" and c.jigsaw is not None]
     assert len(jigs) == 1 and jigs[0].selection_priority == 5 and jigs[0].placement_priority == 3
     assert len(dec.entities) == 4
+
+
+def test_expand_datapack_paths_supports_container_dir_and_globs(tmp_path: Path):
+    import pytest
+
+    ws = tmp_path / "ws"
+    p1 = ws / "packs" / "veilbound_worldgen"
+    p2 = ws / "packs" / "veilbound_mobs"
+    other = ws / "packs" / "not_a_pack"
+    p1.mkdir(parents=True)
+    p2.mkdir(parents=True)
+    other.mkdir(parents=True)
+    (p1 / "pack.mcmeta").write_text('{"pack":{"description":"wg","min_format":[129,0],"max_format":[129,0]}}', encoding="utf-8")
+    (p2 / "pack.mcmeta").write_text('{"pack":{"description":"mobs","min_format":[129,0],"max_format":[129,0]}}', encoding="utf-8")
+    (other / "readme.txt").write_text("ignore", encoding="utf-8")
+
+    svc = BuilderService(workspace_root=ws, artifacts_dir=tmp_path / "art", sandbox_dir=tmp_path / "sb", mc_version="26.4.1")
+    assert svc.expand_datapack_paths(["packs"]) == [p2.resolve(), p1.resolve()]
+    assert svc.expand_datapack_paths(["packs/veilbound_*"]) == [p2.resolve(), p1.resolve()]
+    with pytest.raises(PathAllowlistError):
+        svc.expand_datapack_paths(["../outside"])
+
+
+def test_extract_datapack_load_errors_parses_codec_and_file_paths():
+    from mcbuilder_engine.sandbox.server_manager import parse_datapack_load_errors
+
+    sample_log = "\n".join(
+        [
+            "[12:00:01] [main/INFO]: Found new data pack file/veilbound_worldgen, loading it automatically",
+            "[12:00:02] [Worker-Main-1/ERROR]: Couldn't parse element veilbound:loot_table/broken_codec",
+            "com.google.gson.JsonParseException: No key pools in MapLike[{}]",
+            "[12:00:03] [main/ERROR]: Failed to load function veilbound:tick_ai",
+            "java.lang.IllegalArgumentException: Whilst parsing command on line 4: Unknown block 'minecraft:nope'",
+            "[12:00:04] [main/WARN]: Parsing error loading recipe veilbound:ice_blade: Missing result",
+        ]
+    )
+    errs = parse_datapack_load_errors(sample_log)
+    assert len(errs) >= 3
+    joined = json.dumps(errs)
+    assert "broken_codec" in joined
+    assert "No key pools" in joined
+    assert "veilbound:tick_ai" in joined
+    assert "ice_blade" in joined
+
+
+async def test_multidim_tools_and_new_gameplay_mcp_tools(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    svc = BuilderService(workspace_root=ws, artifacts_dir=tmp_path / "art", sandbox_dir=tmp_path / "sb", mc_version="26.4.1")
+    mcp = create_mcp_server(svc)
+    tool_names = {t.name for t in await mcp.list_tools()}
+    assert "sandbox_run_command" in tool_names
+    assert "sandbox_inspect_entities" in tool_names
+    assert len(tool_names) == 37
+
+    run_res = _extract_tool_json(
+        await mcp.call_tool("sandbox_run_command", {"commands": ["say hi"], "tick_steps": 20, "dimension": "veilbound:aether"})
+    )
+    assert run_res["ticks_simulated"] == 20
+    assert run_res["tps_avg"] > 0
+
+    ent_res = _extract_tool_json(
+        await mcp.call_tool("sandbox_inspect_entities", {"dimension": "veilbound:aether", "center": [0, 64, 0], "radius": 32.0})
+    )
+    assert ent_res["dimension"] == "veilbound:aether"
+    assert "entities" in ent_res
+
+    loc_res = _extract_tool_json(
+        await mcp.call_tool("worldgen_locate", {"kind": "biome", "target_id": "minecraft:ice_caves", "dimension": "veilbound:aether"})
+    )
+    assert loc_res["dimension"] == "veilbound:aether"
+
+    # Ensure chunks & test terrain_analyze + biome_inspect_and_test + live region render_view_set cutaway
+    await mcp.call_tool("sandbox_ensure_chunks", {"x1": 0, "z1": 0, "x2": 16, "z2": 16, "dimension": "veilbound:aether"})
+    ta_res = _extract_tool_json(
+        await mcp.call_tool("terrain_analyze", {"x1": 0, "z1": 0, "x2": 8, "z2": 8, "dimension": "veilbound:aether"})
+    )
+    assert "summary" in ta_res
+    bi_res = _extract_tool_json(
+        await mcp.call_tool("biome_inspect_and_test", {"x1": 0, "y1": 60, "z1": 0, "x2": 8, "y2": 72, "z2": 8, "dimension": "veilbound:aether"})
+    )
+    assert bi_res["artifacts"]
+    rv_res = _extract_tool_json(
+        await mcp.call_tool(
+            "render_view_set",
+            {"dimension": "veilbound:aether", "region": [0, 56, 0, 8, 72, 8], "min_y": 60, "max_y": 68, "views": ["iso_se"]},
+        )
+    )
+    assert rv_res["artifacts"] and Path(rv_res["artifacts"][0]["path"]).is_file()
+
+    # Expanded registry categories
+    for cat in ("entities", "items", "enchantments", "tags", "loot_tables", "sounds", "particles"):
+        reg = _extract_tool_json(await mcp.call_tool("registry_query", {"category": cat}))
+        assert reg["count"] >= 1, f"Expected non-empty registry for {cat}"
