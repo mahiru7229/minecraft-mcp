@@ -129,7 +129,7 @@ async def test_sandbox_lifecycle_tool_status_and_stop(tmp_path: Path):
 def test_multi_version_service_auto_detect_from_jar_dir_and_compile(tmp_path: Path):
     import json
     import nbtlib
-    from mcbuilder_engine.blueprint.compiler import compile_datapack
+    from mcbuilder_engine.blueprint.compiler import compile_datapack, read_structure_nbt
     from mcbuilder_engine.blueprint.model import JigsawAssembly, PoolElementSpec, StructureGenSpec, StructureSetSpec, TemplatePoolSpec
 
     ver_dir = tmp_path / "26.4.1"
@@ -163,7 +163,10 @@ def test_multi_version_service_auto_detect_from_jar_dir_and_compile(tmp_path: Pa
     mbp = BlueprintMBP(
         id="ver_hut",
         bounds=BoundsSpec(width=3, height=3, depth=3),
-        primitives=[PrimitiveSpec(op="fill", x1=0, y1=0, z1=0, x2=2, y2=0, z2=2, block="minecraft:stone_bricks")],
+        primitives=[
+            PrimitiveSpec(op="fill", x1=0, y1=0, z1=0, x2=2, y2=0, z2=2, block="minecraft:stone_bricks"),
+            PrimitiveSpec(op="set", x1=1, y1=1, z1=1, block="minecraft:lantern[hanging=false]"),
+        ],
     )
     asm = JigsawAssembly(
         namespace="demo",
@@ -172,13 +175,33 @@ def test_multi_version_service_auto_detect_from_jar_dir_and_compile(tmp_path: Pa
         structure=StructureGenSpec(start_pool="demo:ver_hut"),
         structure_set=StructureSetSpec(spacing=16, separation=6, salt=12345),
     )
-    pack_dir = tmp_path / "pack_2641"
-    compile_datapack(asm, {"ver_hut": mbp}, pack_dir, mc_version="26.4.1")
-    mcmeta = json.loads((pack_dir / "pack.mcmeta").read_text(encoding="utf-8"))
+    pack_dir_2641 = tmp_path / "pack_2641"
+    compile_datapack(asm, {"ver_hut": mbp}, pack_dir_2641, mc_version="26.4.1")
+    mcmeta = json.loads((pack_dir_2641 / "pack.mcmeta").read_text(encoding="utf-8"))
     assert mcmeta["pack"]["min_format"] == [129, 0]
     assert mcmeta["pack"]["max_format"] == [129, 0]
-    nbt_doc = nbtlib.load(pack_dir / "data" / "demo" / "structure" / "ver_hut.nbt", gzipped=True)
+    nbt_2641_path = pack_dir_2641 / "data" / "demo" / "structure" / "ver_hut.nbt"
+    nbt_doc = nbtlib.load(nbt_2641_path, gzipped=True)
     assert int(nbt_doc["DataVersion"]) == 5141
+    for entry in nbt_doc["palette"]:
+        assert "id" in entry and "Name" not in entry
+        assert "Properties" not in entry
+    lantern_entry = next(e for e in nbt_doc["palette"] if str(e["id"]) == "minecraft:lantern")
+    assert str(lantern_entry["properties"]["hanging"]) == "false"
+
+    # Also verify 26.2 keeps Name/Properties and read_structure_nbt round-trips both schemas
+    pack_dir_262 = tmp_path / "pack_262"
+    compile_datapack(asm, {"ver_hut": mbp}, pack_dir_262, mc_version="26.2")
+    nbt_262_path = pack_dir_262 / "data" / "demo" / "structure" / "ver_hut.nbt"
+    nbt_doc_262 = nbtlib.load(nbt_262_path, gzipped=True)
+    assert int(nbt_doc_262["DataVersion"]) == 4903
+    for entry in nbt_doc_262["palette"]:
+        assert "Name" in entry and "id" not in entry
+        assert "properties" not in entry
+    v_2641 = read_structure_nbt(nbt_2641_path)
+    v_262 = read_structure_nbt(nbt_262_path)
+    assert str(v_2641.get_local(1, 1, 1)) == "minecraft:lantern[hanging=false]"
+    assert str(v_262.get_local(1, 1, 1)) == "minecraft:lantern[hanging=false]"
 
 
 def test_sandbox_server_manager_isolates_per_version_dir_and_urls(tmp_path: Path):

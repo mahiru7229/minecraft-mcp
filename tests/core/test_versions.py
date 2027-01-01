@@ -28,6 +28,7 @@ def test_supported_mc_versions_profiles():
     assert p262.pack_format == "107.1"
     assert p262.pack_format_tuple == (107, 1)
     assert p262.fabric_api == "0.161.2+26.2"
+    assert p262.nbt_palette_lowercase is False
     assert "loader/26.2/0.20.1/2.0.1/server/jar" in p262.fabric_server_jar_url
     assert "fabric-api-0.161.2+26.2.jar" in p262.fabric_api_jar_url
 
@@ -35,17 +36,20 @@ def test_supported_mc_versions_profiles():
     assert p263.data_version == 5023
     assert p263.pack_format == "121.0"
     assert p263.fabric_api == "0.170.0+26.3"
+    assert p263.nbt_palette_lowercase is True
 
     p264 = get_version_profile("26.4")
     assert p264.data_version == 5136
     assert p264.pack_format == "129.0"
     assert p264.fabric_api == "0.169.4+26.4"
+    assert p264.nbt_palette_lowercase is True
 
     p2641 = get_version_profile("26.4.1")
     assert p2641.data_version == 5141
     assert p2641.pack_format == "129.0"
     assert p2641.pack_format_tuple == (129, 0)
     assert p2641.fabric_api == "0.170.1+26.4.1"
+    assert p2641.nbt_palette_lowercase is True
     assert "loader/26.4.1/0.20.1/2.0.1/server/jar" in p2641.fabric_server_jar_url
     assert "fabric-api-0.170.1+26.4.1.jar" in p2641.fabric_api_jar_url
 

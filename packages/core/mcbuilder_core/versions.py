@@ -24,6 +24,7 @@ class MinecraftVersionProfile:
     fabric_loader: str
     fabric_installer: str
     fabric_api: str
+    nbt_palette_lowercase: bool = False
 
     @property
     def fabric_server_jar_url(self) -> str:
@@ -50,6 +51,7 @@ SUPPORTED_MC_VERSIONS: dict[str, MinecraftVersionProfile] = {
         fabric_loader=FABRIC_LOADER_VERSION,
         fabric_installer=FABRIC_INSTALLER_VERSION,
         fabric_api="0.161.2+26.2",
+        nbt_palette_lowercase=False,
     ),
     "26.3": MinecraftVersionProfile(
         mc_version="26.3",
@@ -60,6 +62,7 @@ SUPPORTED_MC_VERSIONS: dict[str, MinecraftVersionProfile] = {
         fabric_loader=FABRIC_LOADER_VERSION,
         fabric_installer=FABRIC_INSTALLER_VERSION,
         fabric_api="0.170.0+26.3",
+        nbt_palette_lowercase=True,
     ),
     "26.4": MinecraftVersionProfile(
         mc_version="26.4",
@@ -70,6 +73,7 @@ SUPPORTED_MC_VERSIONS: dict[str, MinecraftVersionProfile] = {
         fabric_loader=FABRIC_LOADER_VERSION,
         fabric_installer=FABRIC_INSTALLER_VERSION,
         fabric_api="0.169.4+26.4",
+        nbt_palette_lowercase=True,
     ),
     "26.4.1": MinecraftVersionProfile(
         mc_version="26.4.1",
@@ -80,6 +84,7 @@ SUPPORTED_MC_VERSIONS: dict[str, MinecraftVersionProfile] = {
         fabric_loader=FABRIC_LOADER_VERSION,
         fabric_installer=FABRIC_INSTALLER_VERSION,
         fabric_api="0.170.1+26.4.1",
+        nbt_palette_lowercase=True,
     ),
 }
 

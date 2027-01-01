@@ -48,15 +48,18 @@ def write_structure_nbt(
 ) -> Path:
     """Export VoxelVolume to gzipped Minecraft structure .nbt preserving structure_void vs air."""
     eff_dv = data_version if data_version is not None else get_version_profile(mc_version).data_version
+    use_lowercase = get_version_profile(mc_version).nbt_palette_lowercase if mc_version is not None else eff_dv >= 5000
+    name_key = "id" if use_lowercase else "Name"
+    props_key = "properties" if use_lowercase else "Properties"
     palette_entries: list[Compound] = []
     state_to_idx: dict[BlockState, int] = {}
 
     def get_idx(bs: BlockState) -> int:
         if bs in state_to_idx:
             return state_to_idx[bs]
-        entry = Compound({"Name": String(bs.id)})
+        entry = Compound({name_key: String(bs.id)})
         if bs.properties:
-            entry["Properties"] = Compound({k: String(v) for k, v in bs.properties})
+            entry[props_key] = Compound({k: String(v) for k, v in bs.properties})
         idx = len(palette_entries)
         palette_entries.append(entry)
         state_to_idx[bs] = idx
@@ -116,8 +119,8 @@ def read_structure_nbt(nbt_path: Path) -> VoxelVolume:
 
     palette: list[BlockState] = []
     for entry in nbt_file.get("palette", []):
-        name = str(entry["Name"])
-        props_tag = entry.get("Properties")
+        name = str(entry["id"] if "id" in entry else entry["Name"])
+        props_tag = entry.get("properties") if "properties" in entry else entry.get("Properties")
         props = {str(k): str(v) for k, v in props_tag.items()} if props_tag else {}
         palette.append(BlockState.from_parts(name, props))
 
@@ -177,7 +180,7 @@ def compile_datapack(
     struct_nbt_dir = out_dir / "data" / ns / "structure"
     for piece_id, mbp in pieces.items():
         vol = mbp.compile_volume()
-        p = write_structure_nbt(vol, struct_nbt_dir / f"{piece_id}.nbt", data_version=eff_dv)
+        p = write_structure_nbt(vol, struct_nbt_dir / f"{piece_id}.nbt", data_version=eff_dv, mc_version=mc_version)
         written.append(str(p))
 
     # 2. Template pools
