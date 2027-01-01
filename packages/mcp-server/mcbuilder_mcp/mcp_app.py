@@ -289,6 +289,7 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
                 pack_format=prof.pack_format,
                 data_version=prof.data_version,
                 mc_version=prof.mc_version,
+                volumes=service.volumes,
             )
         return await service.run_tracked("blueprint_compile_nbt", _run)
 
@@ -343,6 +344,7 @@ def create_mcp_server(service: BuilderService) -> MCPServer:
                 approved=approved,
                 require_approval=require_approval,
                 mc_version=prof.mc_version,
+                volumes=service.volumes,
             )
         return await service.run_tracked("datapack_export", _run)
 

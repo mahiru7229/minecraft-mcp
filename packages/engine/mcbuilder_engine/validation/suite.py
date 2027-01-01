@@ -178,6 +178,7 @@ def export_verified_datapack(
     require_approval: bool = False,
     create_zip: bool = True,
     mc_version: str = DEFAULT_MC_VERSION,
+    volumes: dict[str, VoxelVolume] | None = None,
 ) -> dict[str, Any]:
     """Export verified 26.2-26.4.1 Datapack alongside validation report and CAD blueprint drawings."""
     if require_approval and not approved:
@@ -190,7 +191,7 @@ def export_verified_datapack(
     eff_dv = data_version if data_version is not None else prof.data_version
 
     pack_dir = export_dir / f"{assembly.namespace}_{assembly.structure_id}_datapack"
-    compile_res = compile_datapack(assembly, pieces, pack_dir, pack_format=eff_fmt, data_version=eff_dv, mc_version=mc_version)
+    compile_res = compile_datapack(assembly, pieces, pack_dir, pack_format=eff_fmt, data_version=eff_dv, mc_version=mc_version, volumes=volumes)
 
     docs_dir = export_dir / "reports"
     docs_dir.mkdir(parents=True, exist_ok=True)

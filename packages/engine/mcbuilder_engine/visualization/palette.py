@@ -102,6 +102,49 @@ CLEAN_ROOM_COLORS: dict[str, tuple[int, int, int]] = {
     "minecraft:white_concrete": (214, 218, 220),
     "minecraft:terracotta": (152, 94, 68),
     "minecraft:carpet": (172, 68, 68),
+    # 1.21.4 - 26.4.1 clean-room synthetic palette additions
+    "minecraft:pale_oak_planks": (227, 217, 215),
+    "minecraft:pale_oak_log": (90, 82, 82),
+    "minecraft:stripped_pale_oak_log": (218, 208, 206),
+    "minecraft:pale_oak_wood": (90, 82, 82),
+    "minecraft:stripped_pale_oak_wood": (218, 208, 206),
+    "minecraft:pale_oak_leaves": (124, 134, 128),
+    "minecraft:creaking_heart": (158, 76, 48),
+    "minecraft:resin_block": (214, 112, 34),
+    "minecraft:resin_bricks": (204, 102, 28),
+    "minecraft:chiseled_resin_bricks": (196, 94, 24),
+    "minecraft:resin_clump": (218, 122, 42),
+    "minecraft:sulfur": (204, 194, 72),
+    "minecraft:potent_sulfur": (228, 214, 52),
+    "minecraft:polished_sulfur": (212, 202, 84),
+    "minecraft:chiseled_sulfur": (196, 186, 68),
+    "minecraft:sulfur_bricks": (188, 178, 66),
+    "minecraft:sulfur_spike": (224, 216, 108),
+    "minecraft:cinnabar": (178, 68, 56),
+    "minecraft:polished_cinnabar": (188, 78, 64),
+    "minecraft:chiseled_cinnabar": (168, 58, 48),
+    "minecraft:cinnabar_bricks": (162, 56, 46),
+    "minecraft:poplar_planks": (194, 168, 122),
+    "minecraft:poplar_log": (118, 108, 92),
+    "minecraft:stripped_poplar_log": (198, 174, 128),
+    "minecraft:poplar_wood": (118, 108, 92),
+    "minecraft:stripped_poplar_wood": (198, 174, 128),
+    "minecraft:orange_poplar_leaves": (218, 124, 48),
+    "minecraft:yellow_poplar_leaves": (228, 196, 62),
+    "minecraft:red_poplar_leaves": (184, 58, 48),
+    "minecraft:calcite": (224, 224, 220),
+    "minecraft:calcite_pillar": (218, 218, 214),
+    "minecraft:polished_calcite": (232, 232, 228),
+    "minecraft:polished_calcite_bricks": (220, 220, 216),
+    "minecraft:packed_ice": (142, 180, 236),
+    "minecraft:packed_ice_bricks": (132, 172, 232),
+    "minecraft:chiseled_packed_ice": (124, 164, 224),
+    "minecraft:snow_block": (244, 248, 250),
+    "minecraft:snow_bricks": (232, 238, 242),
+    "minecraft:brittle_ice": (176, 214, 246),
+    "minecraft:icicle": (198, 228, 250),
+    "minecraft:ice_crystal": (138, 230, 248),
+    "minecraft:chiseled_soulshale": (78, 86, 98),
 }
 
 # Semantic overlay colors for 5-label placement diff
@@ -125,6 +168,9 @@ BIOME_COLORS: dict[str, tuple[int, int, int]] = {
     "minecraft:sulfur_caves": (208, 198, 68),
     "minecraft:deep_dark": (28, 42, 56),
     "minecraft:mushroom_fields": (154, 112, 164),
+    "minecraft:pale_garden": (132, 134, 140),
+    "minecraft:dappled_forest": (208, 146, 62),
+    "minecraft:ice_caves": (148, 212, 244),
     "unloaded": (51, 65, 85),
 }
 
@@ -179,6 +225,9 @@ def get_block_color(state: BlockState, custom_palette: dict[str, tuple[int, int,
             return resolved
     if state.id in CLEAN_ROOM_COLORS:
         return CLEAN_ROOM_COLORS[state.id]
+    synth_resolved = _resolve_custom_color(state.id, CLEAN_ROOM_COLORS)
+    if synth_resolved is not None:
+        return synth_resolved
     return deterministic_color(state.id)
 
 
