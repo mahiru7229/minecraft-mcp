@@ -507,9 +507,7 @@ public final class BridgeHandlers {
     private JsonObject execCommand(String command, Vec3 originPos) {
         StringBuilder feedback = new StringBuilder();
         boolean[] ok = new boolean[] { false };
-        int code = server.getCommands().getDispatcher().getRoot() != null
-                ? execWithOutput(command, feedback, ok, originPos)
-                : 0;
+        int code = execWithOutput(command, feedback, ok, originPos);
         JsonObject out = new JsonObject();
         out.addProperty("command", command);
         out.addProperty("ok", ok[0] || code > 0);
