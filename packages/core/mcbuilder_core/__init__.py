@@ -25,6 +25,15 @@ from mcbuilder_core.models import (
     WorldAdapter,
 )
 from mcbuilder_core.security import PathAllowlistError, resolve_allowed_path, validate_identifier
+from mcbuilder_core.versions import (
+    DEFAULT_MC_VERSION,
+    SUPPORTED_MC_VERSIONS,
+    MinecraftVersionProfile,
+    detect_version_from_jar,
+    get_version_profile,
+    list_supported_versions,
+    resolve_client_jar_path,
+)
 from mcbuilder_core.voxel import (
     AIR_ID,
     STRUCTURE_VOID_ID,
@@ -35,7 +44,9 @@ from mcbuilder_core.voxel import (
 
 __all__ = [
     "AIR_ID",
+    "DEFAULT_MC_VERSION",
     "STRUCTURE_VOID_ID",
+    "SUPPORTED_MC_VERSIONS",
     "UNLOADED_ID",
     "BlockState",
     "BoundingBox",
@@ -43,6 +54,7 @@ __all__ = [
     "DualOutput",
     "EventBus",
     "Facing",
+    "MinecraftVersionProfile",
     "Mirror",
     "OperationEvent",
     "OperationStatus",
@@ -57,9 +69,13 @@ __all__ = [
     "VoxelVolume",
     "WorldAdapter",
     "canonical_views_for_front",
+    "detect_version_from_jar",
+    "get_version_profile",
+    "list_supported_versions",
     "mirror_block_state",
     "mirror_facing",
     "resolve_allowed_path",
+    "resolve_client_jar_path",
     "rotate_block_state",
     "rotate_facing",
     "transform_block_state",
