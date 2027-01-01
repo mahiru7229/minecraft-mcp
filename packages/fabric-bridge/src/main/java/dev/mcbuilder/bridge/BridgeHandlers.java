@@ -28,6 +28,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.trading.Merchant;
 import net.minecraft.world.item.trading.MerchantOffer;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.biome.Biome;
@@ -111,7 +112,7 @@ public final class BridgeHandlers {
             case "server_status" -> onMainThread(this::handleServerStatus);
             case "registry_query" -> onMainThread(() -> handleRegistryQuery(params));
             case "datapack_validate" -> handleDatapackValidate(params);
-            case "sandbox_ensure_chunks" -> onMainThread(() -> handleEnsureChunks(params));
+            case "sandbox_ensure_chunks" -> handleEnsureChunks(params);
             case "world_read_region" -> onMainThread(() -> handleReadRegion(params));
             case "world_place_blocks" -> onMainThread(() -> handlePlaceBlocks(params));
             case "world_place_structure" -> onMainThread(() -> handlePlaceStructure(params));
@@ -354,32 +355,68 @@ public final class BridgeHandlers {
         if (!allowChunkGen) {
             throw new IllegalArgumentException("Chunk generation disabled on this bridge instance");
         }
-        ServerLevel level = resolveLevel(getString(params, "dimension", "minecraft:overworld"));
+        final String dim = getString(params, "dimension", "minecraft:overworld");
         int cx1 = Math.floorDiv(getInt(params, "x1", 0), 16);
         int cz1 = Math.floorDiv(getInt(params, "z1", 0), 16);
         int cx2 = Math.floorDiv(getInt(params, "x2", 0), 16);
         int cz2 = Math.floorDiv(getInt(params, "z2", 0), 16);
 
-        int minCx = Math.min(cx1, cx2), maxCx = Math.max(cx1, cx2);
-        int minCz = Math.min(cz1, cz2), maxCz = Math.max(cz1, cz2);
+        final int minCx = Math.min(cx1, cx2), maxCx = Math.max(cx1, cx2);
+        final int minCz = Math.min(cz1, cz2), maxCz = Math.max(cz1, cz2);
         int total = (maxCx - minCx + 1) * (maxCz - minCz + 1);
         if (total > MAX_CHUNK_GEN_COUNT) {
             throw new IllegalArgumentException("Requested chunk count " + total + " exceeds cap " + MAX_CHUNK_GEN_COUNT);
         }
 
-        ServerChunkCache cache = level.getChunkSource();
-        int loaded = 0;
-        for (int cz = minCz; cz <= maxCz; cz++) {
-            for (int cx = minCx; cx <= maxCx; cx++) {
-                level.setChunkForced(cx, cz, true);
-                cache.getChunk(cx, cz, ChunkStatus.FULL, true);
-                loaded++;
+        JsonObject out = onMainThread(() -> {
+            ServerLevel level = resolveLevel(dim);
+            ServerChunkCache cache = level.getChunkSource();
+            int loaded = 0;
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                for (int cx = minCx; cx <= maxCx; cx++) {
+                    level.setChunkForced(cx, cz, true);
+                    cache.getChunk(cx, cz, ChunkStatus.FULL, true);
+                    loaded++;
+                }
+            }
+            JsonObject res = new JsonObject();
+            res.addProperty("ok", true);
+            res.addProperty("chunks_ensured", loaded);
+            res.addProperty("dimension", level.dimension().identifier().toString());
+            return res;
+        });
+
+        boolean entitiesLoaded = false;
+        for (int attempt = 0; attempt < 20; attempt++) {
+            JsonObject chk = onMainThread(() -> {
+                ServerLevel level = resolveLevel(dim);
+                boolean ready = true;
+                for (int cz = minCz; cz <= maxCz && ready; cz++) {
+                    for (int cx = minCx; cx <= maxCx; cx++) {
+                        if (!level.areEntitiesLoaded(ChunkPos.pack(cx, cz))) {
+                            ready = false;
+                            break;
+                        }
+                    }
+                }
+                JsonObject r = new JsonObject();
+                r.addProperty("ready", ready);
+                return r;
+            });
+            if (chk.get("ready").getAsBoolean()) {
+                entitiesLoaded = true;
+                break;
+            }
+            TickWaiter waiter = new TickWaiter(1);
+            tickWaiters.add(waiter);
+            try {
+                waiter.future.get(5, TimeUnit.SECONDS);
+            } catch (Exception ex) {
+                tickWaiters.remove(waiter);
+                break;
             }
         }
-        JsonObject out = new JsonObject();
-        out.addProperty("ok", true);
-        out.addProperty("chunks_ensured", loaded);
-        out.addProperty("dimension", level.dimension().identifier().toString());
+        out.addProperty("entities_loaded", entitiesLoaded);
         return out;
     }
 
@@ -815,9 +852,15 @@ public final class BridgeHandlers {
 
     private int execWithOutput(String command, StringBuilder feedback, boolean[] ok, Vec3 originPos, ServerLevel level) {
         final int[] code = new int[] { 0 };
+        final boolean[] callbackFired = new boolean[] { false };
+        final boolean[] sawFailure = new boolean[] { false };
         CommandSource capture = new CommandSource() {
             @Override
             public void sendSystemMessage(Component component) {
+                var color = component.getStyle().getColor();
+                if (color != null && color.getValue() == 0xFF5555) {
+                    sawFailure[0] = true;
+                }
                 if (!feedback.isEmpty()) {
                     feedback.append('\n');
                 }
@@ -842,6 +885,7 @@ public final class BridgeHandlers {
         CommandSourceStack stack = server.createCommandSourceStack()
                 .withSource(capture)
                 .withCallback((successful, result) -> {
+                    callbackFired[0] = true;
                     ok[0] = successful;
                     code[0] = result;
                 });
@@ -853,6 +897,12 @@ public final class BridgeHandlers {
         }
         try {
             server.getCommands().performPrefixedCommand(stack, "/" + command);
+            if (!callbackFired[0] && !sawFailure[0] && !feedback.isEmpty()) {
+                ok[0] = true;
+            }
+            if (sawFailure[0]) {
+                ok[0] = false;
+            }
             if (feedback.isEmpty()) {
                 feedback.append(ok[0] ? "executed" : "command_failed");
             }
